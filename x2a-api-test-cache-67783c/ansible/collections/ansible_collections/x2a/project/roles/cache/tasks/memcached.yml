@@ -1,0 +1,60 @@
+---
+- name: Install Memcached
+  ansible.builtin.package:
+    name: "{{ cache_memcached_package }}"
+    state: present
+
+- name: Ensure Memcached service user exists
+  ansible.builtin.user:
+    name: "{{ cache_memcached_user }}"
+    system: true
+    create_home: false
+    state: present
+
+- name: Ensure Memcached configuration directory exists
+  ansible.builtin.file:
+    path: "{{ cache_memcached_effective_config_path | dirname }}" # noqa: R114 - path comes from role defaults
+    state: directory
+    mode: "0755"
+  vars:
+    cache_memcached_effective_config_path: >-
+      {{ '/etc/memcached.conf' if ansible_facts.os_family == 'Debian'
+      and cache_memcached_config_path == '/etc/sysconfig/memcached'
+      else cache_memcached_config_path }}
+
+- name: Configure Memcached
+  ansible.builtin.copy:
+    dest: "{{ cache_memcached_effective_config_path }}" # noqa: R114 - path comes from role defaults
+    content: |-
+      {% if ansible_facts.os_family == 'Debian' and cache_memcached_config_path == '/etc/sysconfig/memcached' %}
+      -m {{ cache_memcached_memory_mb }}
+      -p {{ cache_memcached_tcp_port }}
+      -U {{ cache_memcached_udp_port }}
+      -l {{ cache_memcached_listen_address }}
+      -c {{ cache_memcached_max_connections }}
+      -I {{ cache_memcached_max_object_size }}
+      -t {{ cache_memcached_threads }}
+      -u {{ cache_memcached_user }}
+      {% else %}
+      PORT="{{ cache_memcached_tcp_port }}"
+      USER="{{ cache_memcached_user }}"
+      MAXCONN="{{ cache_memcached_max_connections }}"
+      CACHESIZE="{{ cache_memcached_memory_mb }}"
+      OPTIONS="-U {{ cache_memcached_udp_port }} -l {{ cache_memcached_listen_address }} -I {{ cache_memcached_max_object_size }} -t {{ cache_memcached_threads }}"
+      {% endif %}
+    owner: root
+    group: root
+    mode: "0644"
+    backup: true
+  vars:
+    cache_memcached_effective_config_path: >-
+      {{ '/etc/memcached.conf' if ansible_facts.os_family == 'Debian'
+      and cache_memcached_config_path == '/etc/sysconfig/memcached'
+      else cache_memcached_config_path }}
+  notify: Restart Memcached
+
+- name: Enable and start Memcached
+  ansible.builtin.service:
+    name: "{{ cache_memcached_service }}"
+    state: started
+    enabled: true

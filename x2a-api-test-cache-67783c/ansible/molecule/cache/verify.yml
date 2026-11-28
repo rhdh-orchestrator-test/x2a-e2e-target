@@ -1,0 +1,175 @@
+---
+# Unsupported pre-flight checks: Memcached statistics via nc, credentialed Redis
+# PING/INFO/CONFIG checks (the credential variable is not provided), and service
+# log/file discovery commands have no safe, explicit assertion here.
+- name: Verify cache services
+  hosts: all
+  gather_facts: true
+  tasks:
+    - name: Collect service facts for Memcached and Redis checks
+      ansible.builtin.service_facts:
+
+    - name: Assert that Memcached is active and enabled
+      ansible.builtin.assert:
+        that:
+          - "ansible_facts.services['memcached.service'] is defined"
+          - "ansible_facts.services['memcached.service']['state'] == 'running'"
+          - "ansible_facts.services['memcached.service']['status'] == 'enabled'"
+        fail_msg: Memcached is not active and enabled.
+        success_msg: Memcached is active and enabled.
+
+    - name: Collect Redis service unit names
+      ansible.builtin.set_fact:
+        redis_service_units: "{{ redis_service_units | default([]) + [item_redis_service['key']] }}"
+      loop: "{{ ansible_facts.services | dict2items }}"
+      loop_control:
+        loop_var: item_redis_service
+      when:
+        - item_redis_service['key'] is match('^redis.*\\.service$')
+
+    - name: Assert that a Redis service unit was found
+      ansible.builtin.assert:
+        that:
+          - "redis_service_units | default([]) | length > 0"
+        fail_msg: No Redis service unit was found.
+        success_msg: A Redis service unit was found.
+
+    - name: Assert that Redis service units are active and enabled
+      ansible.builtin.assert:
+        that:
+          - "ansible_facts.services[item_redis_unit]['state'] == 'running'"
+          - "ansible_facts.services[item_redis_unit]['status'] == 'enabled'"
+        fail_msg: A Redis service unit is not active and enabled.
+        success_msg: Redis service units are active and enabled.
+      loop: "{{ redis_service_units | default([]) }}"
+      loop_control:
+        loop_var: item_redis_unit
+
+    - name: Check the Memcached TCP listening endpoint
+      ansible.builtin.command:
+        argv:
+          - ss
+          - -H
+          - -ltn
+      register: memcached_tcp_sockets
+      changed_when: false
+
+    - name: Assert that Memcached listens on TCP port 11211
+      ansible.builtin.assert:
+        that:
+          - "memcached_tcp_sockets.stdout is search('(?:0\\.0\\.0\\.0|\\*:):11211\\b')"
+        fail_msg: Memcached TCP port 11211 is not listening.
+        success_msg: Memcached TCP port 11211 is listening.
+
+    - name: Check the Memcached UDP listening endpoint
+      ansible.builtin.command:
+        argv:
+          - ss
+          - -H
+          - -lun
+      register: memcached_udp_sockets
+      changed_when: false
+
+    - name: Assert that Memcached listens on UDP port 11211
+      ansible.builtin.assert:
+        that:
+          - "memcached_udp_sockets.stdout is search('(?:0\\.0\\.0\\.0|\\*:):11211\\b')"
+        fail_msg: Memcached UDP port 11211 is not listening.
+        success_msg: Memcached UDP port 11211 is listening.
+
+    - name: Check the Redis TCP listening endpoint
+      ansible.builtin.command:
+        argv:
+          - ss
+          - -H
+          - -ltn
+      register: redis_tcp_sockets
+      changed_when: false
+
+    - name: Assert that Redis listens on TCP port 6379
+      ansible.builtin.assert:
+        that:
+          - "redis_tcp_sockets.stdout is search('(?:0\\.0\\.0\\.0|\\*:):6379\\b')"
+        fail_msg: Redis TCP port 6379 is not listening.
+        success_msg: Redis TCP port 6379 is listening.
+
+    - name: Check the Memcached configuration paths
+      ansible.builtin.stat:
+        path: "{{ item_memcached_config['path'] }}"
+      register: memcached_config_stats
+      loop:
+        - path: /etc/sysconfig/memcached
+        - path: /etc/default/memcached
+      loop_control:
+        loop_var: item_memcached_config
+
+    - name: Select the platform-specific Memcached configuration path
+      ansible.builtin.set_fact:
+        memcached_config_path: >-
+          {{ '/etc/sysconfig/memcached' if memcached_config_stats.results[0]['stat']['exists'] else
+             '/etc/default/memcached' if memcached_config_stats.results[1]['stat']['exists'] else '' }}
+
+    - name: Assert that the Memcached configuration exists
+      ansible.builtin.assert:
+        that:
+          - "memcached_config_path | length > 0"
+        fail_msg: No supported Memcached configuration file was found.
+        success_msg: A supported Memcached configuration file was found.
+
+    - name: Read the platform-specific Memcached configuration
+      ansible.builtin.slurp:
+        src: "{{ memcached_config_path }}"
+      register: memcached_config
+
+    - name: Assert the expected Memcached configuration and resolved threads
+      ansible.builtin.assert:
+        that:
+          - "(memcached_config.content | b64decode) is search('(^|\\s)-m\\s+64(?:\\s|$)')"
+          - "(memcached_config.content | b64decode) is search('(^|\\s)-c\\s+1024(?:\\s|$)')"
+          - "(memcached_config.content | b64decode) is search('(^|\\s)-l\\s+0\\.0\\.0\\.0(?:\\s|$)')"
+          - "(memcached_config.content | b64decode) is search('(^|\\s)-p\\s+11211(?:\\s|$)')"
+          - "(memcached_config.content | b64decode) is search('(^|\\s)-t\\s+[0-9]+(?:\\s|$)')"
+        fail_msg: Memcached configuration does not contain the expected values.
+        success_msg: Memcached configuration contains the expected values.
+
+    - name: Check Redis configuration and runtime directories
+      ansible.builtin.stat:
+        path: "{{ item_redis_path['path'] }}"
+      register: redis_path_stats
+      loop:
+        - path: /etc/redis/6379.conf
+        - path: /run/redis
+        - path: /var/log/redis
+      loop_control:
+        loop_var: item_redis_path
+
+    - name: Assert Redis configuration and runtime directories exist
+      ansible.builtin.assert:
+        that:
+          - "redis_path_stats.results[0]['stat']['exists']"
+          - "redis_path_stats.results[1]['stat']['exists']"
+          - "redis_path_stats.results[2]['stat']['exists']"
+        fail_msg: A required Redis configuration or runtime directory is missing.
+        success_msg: Redis configuration and runtime directories exist.
+
+    - name: Assert Redis log directory ownership and mode
+      ansible.builtin.assert:
+        that:
+          - "redis_path_stats.results[2]['stat']['mode'] == '0755'"
+          - "redis_path_stats.results[2]['stat']['pw_name'] == 'redis'"
+          - "redis_path_stats.results[2]['stat']['gr_name'] == 'redis'"
+        fail_msg: The Redis log directory has unexpected ownership or mode.
+        success_msg: The Redis log directory has the expected ownership and mode.
+
+    - name: Read the Redis configuration
+      ansible.builtin.slurp:
+        src: /etc/redis/6379.conf
+      register: redis_config
+
+    - name: Assert Redis authentication and replication cleanup configuration
+      ansible.builtin.assert:
+        that:
+          - "(redis_config.content | b64decode) is search('(?m)^requirepass\\s+\\S+')"
+          - "(redis_config.content | b64decode) is not search('(?m)^(replica-serve-stale-data|replica-read-only|repl-ping-replica-period|client-output-buffer-limit|replica-priority)\\b')"
+        fail_msg: Redis authentication or replication directive cleanup is incorrect.
+        success_msg: Redis authentication and replication directive cleanup are correct.
