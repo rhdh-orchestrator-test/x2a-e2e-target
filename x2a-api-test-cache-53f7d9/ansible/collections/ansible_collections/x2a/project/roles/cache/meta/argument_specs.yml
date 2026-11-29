@@ -1,0 +1,123 @@
+---
+argument_specs:
+  main:
+    short_description: Install and configure Memcached and Redis cache services
+    description:
+      - Deploys Memcached and a standalone Redis instance on port 6379.
+    options:
+      cache_secure_logging:
+        type: bool
+        required: false
+        default: true
+        description: Suppress output from tasks handling the Redis password.
+      cache_memcached_package:
+        type: str
+        required: false
+        default: memcached
+        description: Memcached package name.
+      cache_memcached_port:
+        type: int
+        required: false
+        default: 11211
+        description: Memcached TCP port.
+      cache_memcached_udp_port:
+        type: int
+        required: false
+        default: 11211
+        description: Memcached UDP port.
+      cache_memcached_memory:
+        type: int
+        required: false
+        default: 64
+        description: Memcached memory allocation in megabytes.
+      cache_memcached_listen:
+        type: str
+        required: false
+        default: 0.0.0.0
+        description: Memcached listen address.
+      cache_memcached_maxconn:
+        type: int
+        required: false
+        default: 1024
+        description: Maximum Memcached connections.
+      cache_memcached_max_object_size:
+        type: str
+        required: false
+        default: 1m
+        description: Maximum Memcached object size.
+      cache_memcached_threads:
+        type: int
+        required: false
+        default: 4
+        description: Number of Memcached worker threads.
+      cache_memcached_experimental_options:
+        type: list
+        elements: str
+        required: false
+        default: []
+        description: Experimental Memcached options.
+      cache_memcached_extra_cli_options:
+        type: list
+        elements: str
+        required: false
+        default: []
+        description: Additional Memcached options.
+      cache_memcached_ulimit:
+        type: int
+        required: false
+        default: 1024
+        description: Memcached file descriptor limit.
+      cache_memcached_log_dir:
+        type: str
+        required: false
+        default: /var/log/memcached
+        description: Memcached log directory.
+      cache_memcached_run_dir:
+        type: str
+        required: false
+        default: /var/run/memcached
+        description: Memcached runtime directory.
+      cache_memcached_config_file:
+        type: str
+        required: false
+        default: /etc/sysconfig/memcached
+        description: Memcached configuration file.
+      cache_memcached_user:
+        type: str
+        required: false
+        default: memcached
+        description: Memcached service user.
+      cache_memcached_group:
+        type: str
+        required: false
+        default: memcached
+        description: Memcached service group.
+      cache_redis_log_dir:
+        type: str
+        required: false
+        default: /var/log/redis
+        description: Redis log directory.
+      cache_redis_config_file:
+        type: str
+        required: false
+        default: /etc/redis/6379.conf
+        description: Redis configuration path.
+      cache_redis_base_piddir:
+        type: str
+        required: false
+        default: /run/redis
+        description: Redis PID directory.
+      cache_redis_user:
+        type: str
+        required: false
+        default: redis
+        description: Redis service user.
+      cache_redis_group:
+        type: str
+        required: false
+        default: redis
+        description: Redis service group.
+      redis_password:
+        type: str
+        required: true
+        description: Redis password injected by an AAP credential type.

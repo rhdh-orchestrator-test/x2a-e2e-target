@@ -1,0 +1,17 @@
+---
+- name: Prepare memcached package, account, and directories
+  ansible.builtin.include_tasks: memcached_package.yml
+
+- name: Configure memcached service
+  ansible.builtin.template:
+    src: memcached.conf.j2
+    dest: "{{ cache_memcached_config_file }}" # noqa: R114 - path is a fixed role default
+    mode: "0644"
+    backup: true
+  notify: Restart memcached
+
+- name: Ensure memcached service is enabled and started
+  ansible.builtin.service:
+    name: memcached
+    enabled: true
+    state: started

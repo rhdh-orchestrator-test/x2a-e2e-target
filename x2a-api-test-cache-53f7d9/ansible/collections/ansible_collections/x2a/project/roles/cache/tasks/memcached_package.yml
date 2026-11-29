@@ -1,0 +1,39 @@
+---
+- name: Install memcached
+  ansible.builtin.package:
+    name: "{{ cache_memcached_package }}"
+    state: present
+
+- name: Ensure memcached service group exists
+  ansible.builtin.group:
+    name: "{{ cache_memcached_group }}"
+    system: true
+    state: present
+
+- name: Ensure memcached service user exists
+  ansible.builtin.user:
+    name: "{{ cache_memcached_user }}"
+    group: "{{ cache_memcached_group }}"
+    system: true
+    create_home: false
+    home: /nonexistent
+    comment: Memcached
+    shell: /bin/false
+    password_lock: true
+    state: present
+
+- name: Create memcached log directory
+  ansible.builtin.file:
+    path: "{{ cache_memcached_log_dir }}" # noqa: R114 - path is a fixed role default
+    state: directory
+    owner: "{{ cache_memcached_user }}"
+    group: "{{ cache_memcached_group }}"
+    mode: "0755"
+
+- name: Create memcached runtime directory
+  ansible.builtin.file:
+    path: "{{ cache_memcached_run_dir }}" # noqa: R114 - path is a fixed role default
+    state: directory
+    owner: "{{ cache_memcached_user }}"
+    group: "{{ cache_memcached_group }}"
+    mode: "0755"
