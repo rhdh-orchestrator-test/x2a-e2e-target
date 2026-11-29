@@ -1,0 +1,156 @@
+---
+# Unsupported pre-flight checks: source files are outside the disposable hosts; the Redis
+# service unit is unspecified; authenticated Redis PING needs the vaulted password; log
+# inspection has no stated expected outcome; and second-run idempotence requires two runs.
+- name: Verify cache services
+  hosts: all
+  gather_facts: false
+  tasks:
+    - name: Gather service facts for Memcached
+      ansible.builtin.service_facts:
+
+    - name: Confirm Memcached service is enabled and active
+      ansible.builtin.assert:
+        that:
+          - "'memcached.service' in ansible_facts['services']"
+          - ansible_facts['services']['memcached.service']['state'] == 'running'
+          - ansible_facts['services']['memcached.service']['status'] == 'enabled'
+        fail_msg: Memcached must be enabled and active.
+
+    - name: Verify Memcached TCP endpoint
+      ansible.builtin.wait_for:
+        host: 127.0.0.1
+        port: 11211
+        state: started
+        timeout: 2
+
+    - name: Inspect Memcached UDP endpoint
+      ansible.builtin.command:
+        argv:
+          - ss
+          - -ulnp
+      register: memcached_udp_sockets
+      changed_when: false
+
+    - name: Confirm Memcached UDP port is listening
+      ansible.builtin.assert:
+        that:
+          - memcached_udp_sockets['stdout'] is search(':11211\\b')
+        fail_msg: Memcached UDP port 11211 must be listening.
+
+    - name: Inspect Memcached process arguments
+      ansible.builtin.command:
+        argv:
+          - ps
+          - aux
+      register: memcached_processes
+      changed_when: false
+
+    - name: Confirm Memcached runtime settings
+      ansible.builtin.assert:
+        that:
+          - memcached_processes['stdout'] is search('[m]emcached')
+          - memcached_processes['stdout'] is search('-m\\s+64')
+          - memcached_processes['stdout'] is search('-u\\s+service_user')
+          - memcached_processes['stdout'] is search('(-l\\s+0\\.0\\.0\\.0|0\\.0\\.0\\.0)')
+        fail_msg: Memcached must run with the requested memory, user, and binding.
+
+    - name: Inspect Redis TCP endpoint
+      ansible.builtin.command:
+        argv:
+          - ss
+          - -tlnp
+      register: redis_tcp_sockets
+      changed_when: false
+
+    - name: Confirm Redis port is listening
+      ansible.builtin.assert:
+        that:
+          - redis_tcp_sockets['stdout'] is search(':6379\\b')
+        fail_msg: Redis TCP port 6379 must be listening.
+
+    - name: Inspect Redis process
+      ansible.builtin.command:
+        argv:
+          - ps
+          - aux
+      register: redis_processes
+      changed_when: false
+
+    - name: Confirm Redis process is running
+      ansible.builtin.assert:
+        that:
+          - redis_processes['stdout'] is search('[r]edis')
+        fail_msg: Redis must have a running process.
+
+    - name: Verify unauthenticated Redis access is rejected
+      ansible.builtin.command:
+        argv:
+          - redis-cli
+          - -p
+          - '6379'
+          - PING
+      register: redis_unauthenticated_ping
+      changed_when: false
+      failed_when: false
+
+    - name: Confirm Redis requires authentication
+      ansible.builtin.assert:
+        that:
+          - redis_unauthenticated_ping['rc'] != 0
+          - >-
+            (redis_unauthenticated_ping['stdout'] ~ redis_unauthenticated_ping['stderr'])
+            is search('NOAUTH|authentication required', ignorecase=true)
+        fail_msg: Unauthenticated Redis PING must be rejected.
+
+    - name: Check Redis configuration file
+      ansible.builtin.stat:
+        path: /etc/redis/6379.conf
+      register: redis_config
+
+    - name: Confirm Redis configuration file exists
+      ansible.builtin.assert:
+        that:
+          - redis_config['stat']['exists']
+          - redis_config['stat']['isreg']
+        fail_msg: Redis configuration file must exist.
+
+    - name: Read Redis configuration
+      ansible.builtin.slurp:
+        src: /etc/redis/6379.conf
+      register: redis_config_contents
+
+    - name: Confirm prohibited Redis directives are absent
+      ansible.builtin.assert:
+        that:
+          - >-
+            (redis_config_contents['content'] | b64decode)
+            is not search('(?m)^(replica-serve-stale-data|replica-read-only|repl-ping-replica-period|client-output-buffer-limit|replica-priority)')
+        fail_msg: Prohibited Redis replication directives must be absent.
+
+    - name: Check Redis PID directory
+      ansible.builtin.stat:
+        path: /run/redis
+      register: redis_pid_directory
+
+    - name: Confirm Redis PID directory exists
+      ansible.builtin.assert:
+        that:
+          - redis_pid_directory['stat']['exists']
+          - redis_pid_directory['stat']['isdir']
+        fail_msg: Redis PID directory must exist.
+
+    - name: Check Redis log directory
+      ansible.builtin.stat:
+        path: /var/log/redis
+      register: redis_log_directory
+
+    - name: Confirm Redis log directory metadata
+      ansible.builtin.assert:
+        that:
+          - redis_log_directory['stat']['exists']
+          - redis_log_directory['stat']['isdir']
+          - redis_log_directory['stat']['pw_name'] == 'redis'
+          - redis_log_directory['stat']['gr_name'] == 'redis'
+          - redis_log_directory['stat']['mode'] == '0755'
+        fail_msg: Redis log directory must be redis:redis with mode 0755.

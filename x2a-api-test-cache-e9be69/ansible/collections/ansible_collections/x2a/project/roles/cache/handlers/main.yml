@@ -1,0 +1,10 @@
+---
+- name: Restart cache services when configuration changes  # noqa: L039 - loop variable is defined by loop_control below
+  ansible.builtin.service:
+    name: "{{ item_cache_service['name'] }}" # noqa: R114 - service names are from a role-defined list
+    state: restarted
+  loop:
+    - name: memcached
+    - name: redis
+  loop_control:
+    loop_var: item_cache_service
