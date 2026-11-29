@@ -1,0 +1,55 @@
+---
+- name: Create nginx sites directories
+  ansible.builtin.file:
+    path: "{{ item_nginx_sites_dir }}" # noqa: R114 - fixed role-defined directory list, not user input
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+  loop:
+    - /etc/nginx/sites-available
+    - /etc/nginx/sites-enabled
+  loop_control:
+    loop_var: item_nginx_sites_dir
+
+- name: Render nginx virtual host configurations
+  ansible.builtin.template:
+    src: site.conf.j2
+    dest: /etc/nginx/sites-available/{{ item_nginx_site['key'] }} # noqa: R114 - key from role-defined sites dictionary, not user input
+    mode: "0644"
+    backup: true
+  loop: "{{ nginx_multisite_sites | dict2items }}"
+  loop_control:
+    loop_var: item_nginx_site
+  notify: Reload nginx
+  vars:
+    server_name: "{{ item_nginx_site['key'] }}"
+    document_root: "{{ item_nginx_site['value']['document_root'] }}"
+    ssl_enabled: "{{ item_nginx_site['value']['ssl_enabled'] | default(true) }}"
+    cert_file: "{{ nginx_multisite_certificate_path }}/{{ item_nginx_site['key'] }}.crt"
+    key_file: "{{ nginx_multisite_private_key_path }}/{{ item_nginx_site['key'] }}.key"
+
+- name: Enable nginx virtual hosts
+  ansible.builtin.file:
+    src: /etc/nginx/sites-available/{{ item_nginx_site['key'] }} # noqa: R114 - key from role-defined sites dictionary, not user input
+    dest: /etc/nginx/sites-enabled/{{ item_nginx_site['key'] }} # noqa: R114 - key from role-defined sites dictionary, not user input
+    state: link
+    owner: root
+    group: root
+    mode: "0755"
+  loop: "{{ nginx_multisite_sites | dict2items }}"
+  loop_control:
+    loop_var: item_nginx_site
+  notify: Reload nginx
+
+- name: Remove default nginx virtual host
+  ansible.builtin.file:
+    path: /etc/nginx/sites-enabled/default
+    state: absent
+  notify: Reload nginx
+
+- name: Ensure nginx is enabled and started
+  ansible.builtin.service:
+    name: nginx
+    enabled: true
+    state: started

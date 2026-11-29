@@ -1,0 +1,230 @@
+---
+# Unsupported: package-query output, UFW/fail2ban diagnostics, nginx -t/-T output,
+# log tails, and generic network diagnostics have no stated expected result.
+- name: Verify nginx multisite pre-flight expectations
+  hosts: all
+  gather_facts: false
+  tasks:
+    - name: Gather service status
+      ansible.builtin.service_facts:
+
+    - name: Assert explicitly expected service states
+      ansible.builtin.assert:
+        that:
+          - ansible_facts['services']['nginx.service']['state'] == 'running'
+          - ansible_facts['services']['fail2ban.service']['state'] == 'running'
+
+    - name: Check explicitly tested files and directories
+      ansible.builtin.stat:
+        path: "{{ item_path['path'] }}"
+        follow: false
+      loop:
+        - {path: /etc/nginx/nginx.conf}
+        - {path: /etc/nginx/conf.d/security.conf}
+        - {path: /etc/nginx/sites-available/ci.cluster.local}
+        - {path: /etc/nginx/sites-available/status.cluster.local}
+        - {path: /etc/nginx/sites-available/test.cluster.local}
+        - {path: /etc/nginx/sites-enabled/ci.cluster.local}
+        - {path: /etc/nginx/sites-enabled/status.cluster.local}
+        - {path: /etc/nginx/sites-enabled/test.cluster.local}
+        - {path: /etc/nginx/secrets/site_token}
+        - {path: /etc/ssl/certs/ci.cluster.local.crt}
+        - {path: /etc/ssl/private/ci.cluster.local.key}
+        - {path: /etc/ssl/certs/status.cluster.local.crt}
+        - {path: /etc/ssl/private/status.cluster.local.key}
+        - {path: /etc/ssl/certs/test.cluster.local.crt}
+        - {path: /etc/ssl/private/test.cluster.local.key}
+        - {path: /etc/fail2ban/jail.local}
+        - {path: /etc/sysctl.d/99-security.conf}
+        - {path: /etc/ssh/sshd_config}
+        - {path: /var/www/ci.cluster.local/index.html}
+        - {path: /var/www/status.cluster.local/index.html}
+        - {path: /var/www/test.cluster.local/index.html}
+        - {path: /var/log/nginx/access.log}
+        - {path: /var/log/nginx/error.log}
+        - {path: /var/log/nginx/ci.cluster.local_access.log}
+        - {path: /var/log/nginx/ci.cluster.local_error.log}
+        - {path: /var/log/nginx/status.cluster.local_access.log}
+        - {path: /var/log/nginx/status.cluster.local_error.log}
+        - {path: /var/log/nginx/test.cluster.local_access.log}
+        - {path: /var/log/nginx/test.cluster.local_error.log}
+        - {path: /var/log/auth.log}
+      loop_control:
+        loop_var: item_path
+      register: checked_paths
+
+    - name: Assert explicitly tested files and directories exist
+      ansible.builtin.assert:
+        that: item_checked_path['stat']['exists']
+      loop: "{{ checked_paths['results'] }}"
+      loop_control:
+        loop_var: item_checked_path
+
+    - name: Check that the default nginx site is absent
+      ansible.builtin.stat:
+        path: /etc/nginx/sites-enabled/default
+        follow: false
+      register: default_site
+
+    - name: Assert that the default nginx site is absent
+      ansible.builtin.assert:
+        that: not default_site['stat']['exists']
+
+    - name: Read files used by the explicit grep checks
+      ansible.builtin.slurp:
+        src: "{{ item_config['path'] }}"
+      loop:
+        - {path: /etc/nginx/nginx.conf}
+        - {path: /etc/nginx/conf.d/security.conf}
+        - {path: /etc/ssh/sshd_config}
+      loop_control:
+        loop_var: item_config
+      register: config_files
+
+    - name: Assert requested nginx main configuration directives
+      ansible.builtin.assert:
+        that:
+          - (config_files['results'][0]['content'] | b64decode) is search('worker_processes')
+          - (config_files['results'][0]['content'] | b64decode) is search('worker_connections')
+          - (config_files['results'][0]['content'] | b64decode) is search('access_log')
+          - (config_files['results'][0]['content'] | b64decode) is search('error_log')
+          - (config_files['results'][0]['content'] | b64decode) is search('gzip')
+          - (config_files['results'][0]['content'] | b64decode) is search('sites-enabled')
+
+    - name: Assert requested nginx security directives
+      ansible.builtin.assert:
+        that:
+          - (config_files['results'][1]['content'] | b64decode) is search('server_tokens')
+          - (config_files['results'][1]['content'] | b64decode) is search('limit_req_zone')
+          - (config_files['results'][1]['content'] | b64decode) is search('ssl_protocols')
+          - (config_files['results'][1]['content'] | b64decode) is search('ssl_ciphers')
+          - (config_files['results'][1]['content'] | b64decode) is search('client_max_body_size')
+
+    - name: Assert requested SSH hardening directives
+      ansible.builtin.assert:
+        that:
+          - (config_files['results'][2]['content'] | b64decode) is search('^PermitRootLogin no$', multiline=True)
+          - (config_files['results'][2]['content'] | b64decode) is search('^PasswordAuthentication no$', multiline=True)
+
+    - name: Read requested kernel values
+      ansible.builtin.command:
+        argv:
+          - sysctl
+          - "{{ item_sysctl['name'] }}"
+      changed_when: false
+      loop:
+        - {name: net.ipv4.conf.default.rp_filter, value: '1'}
+        - {name: net.ipv4.conf.all.rp_filter, value: '1'}
+        - {name: net.ipv4.conf.all.accept_redirects, value: '0'}
+        - {name: net.ipv6.conf.all.disable_ipv6, value: '1'}
+        - {name: net.ipv4.tcp_syncookies, value: '1'}
+        - {name: net.ipv4.tcp_max_syn_backlog, value: '2048'}
+      loop_control:
+        loop_var: item_sysctl
+      register: kernel_values
+
+    - name: Assert requested kernel values
+      ansible.builtin.assert:
+        that: item_kernel_value['stdout'] is search('= ' ~ item_kernel_value['item']['value'] ~ '$')
+      loop: "{{ kernel_values['results'] }}"
+      loop_control:
+        loop_var: item_kernel_value
+
+    - name: Assert nginx listens on HTTP and HTTPS ports
+      ansible.builtin.wait_for:
+        port: "{{ item_port['port'] }}"
+        state: started
+        timeout: 5
+      loop:
+        - {port: 80}
+        - {port: 443}
+      loop_control:
+        loop_var: item_port
+
+    - name: Assert each HTTP endpoint redirects to HTTPS
+      ansible.builtin.uri:
+        url: http://127.0.0.1/
+        headers: {Host: "{{ item_http_site['host'] }}"}
+        follow_redirects: none
+        status_code: 301
+        return_content: false
+      loop:
+        - {host: ci.cluster.local}
+        - {host: status.cluster.local}
+        - {host: test.cluster.local}
+      loop_control:
+        loop_var: item_http_site
+      register: redirects
+
+    - name: Assert redirect locations use HTTPS
+      ansible.builtin.assert:
+        that: item_redirect['location'] is match('https://')
+      loop: "{{ redirects['results'] }}"
+      loop_control:
+        loop_var: item_redirect
+
+    - name: Assert each HTTPS endpoint returns success
+      ansible.builtin.uri:
+        url: https://127.0.0.1/
+        headers: {Host: "{{ item_https_site['host'] }}"}
+        validate_certs: false
+        status_code: 200
+        return_content: false
+      loop:
+        - {host: ci.cluster.local}
+        - {host: status.cluster.local}
+        - {host: test.cluster.local}
+      loop_control:
+        loop_var: item_https_site
+
+    - name: Read certificate subjects
+      ansible.builtin.command:
+        argv:
+          - openssl
+          - x509
+          - -in
+          - "{{ item_certificate['path'] }}"
+          - -noout
+          - -subject
+          - -issuer
+          - -dates
+      changed_when: false
+      loop:
+        - {path: /etc/ssl/certs/ci.cluster.local.crt, cn: ci.cluster.local}
+        - {path: /etc/ssl/certs/status.cluster.local.crt, cn: status.cluster.local}
+        - {path: /etc/ssl/certs/test.cluster.local.crt, cn: test.cluster.local}
+      loop_control:
+        loop_var: item_certificate
+      register: certificates
+
+    - name: Assert certificate subjects contain matching CNs
+      ansible.builtin.assert:
+        that: item_certificate_result['stdout'] is search('CN=' ~ item_certificate_result['item']['cn'])
+      loop: "{{ certificates['results'] }}"
+      loop_control:
+        loop_var: item_certificate_result
+
+    - name: Check explicitly expected secret permissions
+      ansible.builtin.stat:
+        path: "{{ item_permission['path'] }}"
+        follow: false
+      loop:
+        - {path: /etc/nginx/secrets, owner: root, group: root, mode: '0700'}
+        - {path: /etc/nginx/secrets/site_token, owner: root, group: root, mode: '0600'}
+        - {path: /etc/ssl/private, owner: root, group: ssl-cert, mode: '0710'}
+        - {path: /etc/ssl/private/ci.cluster.local.key, owner: root, group: ssl-cert, mode: '0640'}
+        - {path: /etc/ssl/private/status.cluster.local.key, owner: root, group: ssl-cert, mode: '0640'}
+        - {path: /etc/ssl/private/test.cluster.local.key, owner: root, group: ssl-cert, mode: '0640'}
+      loop_control:
+        loop_var: item_permission
+      register: permissions
+
+    - name: Assert explicitly expected secret permissions
+      ansible.builtin.assert:
+        that:
+          - item_permission_result['stat']['pw_name'] == item_permission_result['item']['owner']
+          - item_permission_result['stat']['gr_name'] == item_permission_result['item']['group']
+          - item_permission_result['stat']['mode'] == item_permission_result['item']['mode']
+      loop: "{{ permissions['results'] }}"
+      loop_control:
+        loop_var: item_permission_result

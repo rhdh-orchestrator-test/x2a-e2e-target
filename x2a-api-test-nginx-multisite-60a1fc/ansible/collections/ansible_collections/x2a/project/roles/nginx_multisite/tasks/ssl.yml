@@ -1,0 +1,96 @@
+---
+- name: Install SSL packages
+  ansible.builtin.package:
+    name:
+      - openssl
+      - ca-certificates
+    state: present
+
+- name: Create ssl-cert group
+  ansible.builtin.group:
+    name: ssl-cert
+    state: present
+
+- name: Create certificate directory
+  ansible.builtin.file:
+    path: "{{ nginx_multisite_certificate_path }}" # noqa: R114 - path from role default, not user input
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+
+- name: Create private key directory
+  ansible.builtin.file:
+    path: "{{ nginx_multisite_private_key_path }}" # noqa: R114 - path from role default, not user input
+    state: directory
+    owner: root
+    group: ssl-cert
+    mode: "0710"
+
+- name: Install CI private key # noqa: L039 - private key comes from role parameters
+  ansible.builtin.copy:
+    content: "{{ ci_cluster_local_private_key }}"
+    dest: "{{ nginx_multisite_private_key_path }}/ci.cluster.local.key" # noqa: R114 - path from role default, not user input
+    owner: root
+    group: ssl-cert
+    mode: "0640"
+    backup: true
+  no_log: "{{ nginx_multisite_secure_logging }}"
+
+- name: Install status private key # noqa: L039 - private key comes from role parameters
+  ansible.builtin.copy:
+    content: "{{ status_cluster_local_private_key }}"
+    dest: "{{ nginx_multisite_private_key_path }}/status.cluster.local.key" # noqa: R114 - path from role default, not user input
+    owner: root
+    group: ssl-cert
+    mode: "0640"
+    backup: true
+  no_log: "{{ nginx_multisite_secure_logging }}"
+
+- name: Install test private key # noqa: L039 - private key comes from role parameters
+  ansible.builtin.copy:
+    content: "{{ test_cluster_local_private_key }}"
+    dest: "{{ nginx_multisite_private_key_path }}/test.cluster.local.key" # noqa: R114 - path from role default, not user input
+    owner: root
+    group: ssl-cert
+    mode: "0640"
+    backup: true
+  no_log: "{{ nginx_multisite_secure_logging }}"
+
+- name: Generate self-signed certificates # noqa: R101 - certificate subject and paths come from role-defined values
+  ansible.builtin.command:
+    argv:
+      - openssl
+      - req
+      - -x509
+      - -nodes
+      - -days
+      - "365"
+      - -new
+      - -key
+      - "{{ item_nginx_certificate['value']['key_file'] }}"
+      - -out
+      - "{{ item_nginx_certificate['value']['cert_file'] }}"
+      - -subj
+      - "{{ item_nginx_certificate['value']['subject'] }}"
+    creates: "{{ item_nginx_certificate['value']['cert_file'] }}"
+  loop:
+    - name: ci.cluster.local
+      value:
+        key_file: "{{ nginx_multisite_private_key_path }}/ci.cluster.local.key"
+        cert_file: "{{ nginx_multisite_certificate_path }}/ci.cluster.local.crt"
+        subject: /C=US/ST=Example/L=Example/O=Example Org/OU=IT/CN=ci.cluster.local/emailAddress=admin@example.com
+    - name: status.cluster.local
+      value:
+        key_file: "{{ nginx_multisite_private_key_path }}/status.cluster.local.key"
+        cert_file: "{{ nginx_multisite_certificate_path }}/status.cluster.local.crt"
+        subject: /C=US/ST=Example/L=Example/O=Example Org/OU=IT/CN=status.cluster.local/emailAddress=admin@example.com
+    - name: test.cluster.local
+      value:
+        key_file: "{{ nginx_multisite_private_key_path }}/test.cluster.local.key"
+        cert_file: "{{ nginx_multisite_certificate_path }}/test.cluster.local.crt"
+        subject: /C=US/ST=Example/L=Example/O=Example Org/OU=IT/CN=test.cluster.local/emailAddress=admin@example.com
+  loop_control:
+    loop_var: item_nginx_certificate
+  notify: Reload nginx
+  no_log: "{{ nginx_multisite_secure_logging }}"
