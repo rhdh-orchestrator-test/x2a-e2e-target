@@ -1,0 +1,404 @@
+---
+# Unsupported pre-flight checks: password-authenticated psql connectivity, Unix socket discovery,
+# optional FastAPI endpoints, and unbounded follow-mode log review are not safely asserted here.
+
+- name: Verify fastapi-tutorial pre-flight checks
+  hosts: all
+  gather_facts: true
+  tasks:
+    - name: Verify python3 is available
+      ansible.builtin.command:
+        argv:
+          - python3
+          - --version
+      register: verify_python3
+      changed_when: false
+
+    - name: Assert python3 version check succeeds
+      ansible.builtin.assert:
+        that:
+          - verify_python3['rc'] == 0
+        fail_msg: "python3 version check failed"
+
+    - name: Verify pip3 is available
+      ansible.builtin.command:
+        argv:
+          - pip3
+          - --version
+      register: verify_pip3
+      changed_when: false
+
+    - name: Assert pip3 version check succeeds
+      ansible.builtin.assert:
+        that:
+          - verify_pip3['rc'] == 0
+        fail_msg: "pip3 version check failed"
+
+    - name: Verify git is available
+      ansible.builtin.command:
+        argv:
+          - git
+          - --version
+      register: verify_git
+      changed_when: false
+
+    - name: Assert git version check succeeds
+      ansible.builtin.assert:
+        that:
+          - verify_git['rc'] == 0
+        fail_msg: "git version check failed"
+
+    - name: Verify psql is available
+      ansible.builtin.command:
+        argv:
+          - psql
+          - --version
+      register: verify_psql
+      changed_when: false
+
+    - name: Assert psql version check succeeds
+      ansible.builtin.assert:
+        that:
+          - verify_psql['rc'] == 0
+        fail_msg: "psql version check failed"
+
+    - name: Check for RHEL or Fedora PostgreSQL tooling
+      ansible.builtin.command:
+        argv:
+          - rpm
+          - --version
+      register: verify_rpm
+      changed_when: false
+      failed_when: false
+
+    - name: Verify RHEL or Fedora PostgreSQL initialization
+      ansible.builtin.stat:
+        path: /var/lib/pgsql/data/PG_VERSION
+      register: verify_pg_version
+      when: verify_rpm['rc'] == 0
+
+    - name: Assert RHEL or Fedora PostgreSQL initialization exists
+      ansible.builtin.assert:
+        that:
+          - verify_pg_version['stat']['exists']
+          - verify_pg_version['stat']['isreg']
+        fail_msg: "RHEL or Fedora PostgreSQL initialization file is missing"
+      when: verify_rpm['rc'] == 0
+
+    - name: Gather service facts
+      ansible.builtin.service_facts:
+
+    - name: Assert postgresql is enabled and active
+      ansible.builtin.assert:
+        that:
+          - "'postgresql.service' in ansible_facts['services']"
+          - ansible_facts['services']['postgresql.service']['status'] == 'enabled'
+          - ansible_facts['services']['postgresql.service']['state'] == 'running'
+        fail_msg: "postgresql is not enabled and active"
+
+    - name: Verify PostgreSQL listens on port 5432
+      ansible.builtin.wait_for:
+        host: 127.0.0.1
+        port: 5432
+        state: started
+        timeout: 5
+
+    - name: Verify fastapi PostgreSQL user
+      become: true
+      become_user: postgres
+      ansible.builtin.command:
+        argv:
+          - psql
+          - -d
+          - postgres
+          - -tAc
+          - SELECT 1 FROM pg_roles WHERE rolname = 'fastapi';
+      register: verify_pg_user
+      changed_when: false
+
+    - name: Assert fastapi PostgreSQL user exists
+      ansible.builtin.assert:
+        that:
+          - verify_pg_user['rc'] == 0
+          - verify_pg_user['stdout'] | trim == '1'
+        fail_msg: "fastapi PostgreSQL user check failed"
+
+    - name: Verify fastapi_db PostgreSQL database and owner
+      become: true
+      become_user: postgres
+      ansible.builtin.command:
+        argv:
+          - psql
+          - -d
+          - postgres
+          - -tAc
+          - SELECT 1 FROM pg_database d JOIN pg_roles r ON d.datdba = r.oid WHERE d.datname = 'fastapi_db' AND r.rolname = 'fastapi';
+      register: verify_pg_database
+      changed_when: false
+
+    - name: Assert fastapi_db exists and is owned by fastapi
+      ansible.builtin.assert:
+        that:
+          - verify_pg_database['rc'] == 0
+          - verify_pg_database['stdout'] | trim == '1'
+        fail_msg: "fastapi_db ownership check failed"
+
+    - name: Verify PostgreSQL database connectivity as postgres
+      become: true
+      become_user: postgres
+      ansible.builtin.command:
+        argv:
+          - psql
+          - -d
+          - fastapi_db
+          - -tAc
+          - SELECT current_database();
+      register: verify_pg_connectivity
+      changed_when: false
+
+    - name: Assert PostgreSQL database connectivity
+      ansible.builtin.assert:
+        that:
+          - verify_pg_connectivity['rc'] == 0
+          - verify_pg_connectivity['stdout'] | trim == 'fastapi_db'
+        fail_msg: "PostgreSQL database connectivity check failed"
+
+    - name: Verify application directory
+      ansible.builtin.stat:
+        path: /opt/fastapi-tutorial
+      register: verify_app_directory
+
+    - name: Assert application directory exists
+      ansible.builtin.assert:
+        that:
+          - verify_app_directory['stat']['exists']
+          - verify_app_directory['stat']['isdir']
+        fail_msg: "Application directory is missing"
+
+    - name: Verify requirements file
+      ansible.builtin.stat:
+        path: /opt/fastapi-tutorial/requirements.txt
+      register: verify_requirements
+
+    - name: Assert requirements file exists
+      ansible.builtin.assert:
+        that:
+          - verify_requirements['stat']['exists']
+          - verify_requirements['stat']['isreg']
+        fail_msg: "requirements.txt is missing"
+
+    - name: Verify Python virtual environment
+      ansible.builtin.stat:
+        path: /opt/fastapi-tutorial/venv
+      register: verify_venv
+
+    - name: Assert Python virtual environment exists
+      ansible.builtin.assert:
+        that:
+          - verify_venv['stat']['exists']
+          - verify_venv['stat']['isdir']
+        fail_msg: "Python virtual environment is missing"
+
+    - name: Verify virtual environment Python executable
+      ansible.builtin.stat:
+        path: /opt/fastapi-tutorial/venv/bin/python
+      register: verify_venv_python
+
+    - name: Assert virtual environment Python is executable
+      ansible.builtin.assert:
+        that:
+          - verify_venv_python['stat']['exists']
+          - verify_venv_python['stat']['executable']
+        fail_msg: "Virtual environment Python is not executable"
+
+    - name: Verify virtual environment pip executable
+      ansible.builtin.stat:
+        path: /opt/fastapi-tutorial/venv/bin/pip
+      register: verify_venv_pip
+
+    - name: Assert virtual environment pip is executable
+      ansible.builtin.assert:
+        that:
+          - verify_venv_pip['stat']['exists']
+          - verify_venv_pip['stat']['executable']
+        fail_msg: "Virtual environment pip is not executable"
+
+    - name: Verify virtual environment uvicorn executable
+      ansible.builtin.stat:
+        path: /opt/fastapi-tutorial/venv/bin/uvicorn
+      register: verify_uvicorn
+
+    - name: Assert virtual environment uvicorn is executable
+      ansible.builtin.assert:
+        that:
+          - verify_uvicorn['stat']['exists']
+          - verify_uvicorn['stat']['executable']
+        fail_msg: "Virtual environment uvicorn is not executable"
+
+    - name: Verify Python dependency consistency
+      ansible.builtin.command:
+        argv:
+          - /opt/fastapi-tutorial/venv/bin/pip
+          - check
+      register: verify_pip_check
+      changed_when: false
+
+    - name: Assert Python dependencies are consistent
+      ansible.builtin.assert:
+        that:
+          - verify_pip_check['rc'] == 0
+        fail_msg: "Python dependency check failed"
+
+    - name: Verify virtual environment Python version
+      ansible.builtin.command:
+        argv:
+          - /opt/fastapi-tutorial/venv/bin/python
+          - --version
+      register: verify_venv_python_version
+      changed_when: false
+
+    - name: Assert virtual environment Python version check succeeds
+      ansible.builtin.assert:
+        that:
+          - verify_venv_python_version['rc'] == 0
+        fail_msg: "Virtual environment Python version check failed"
+
+    - name: Verify uvicorn version
+      ansible.builtin.command:
+        argv:
+          - /opt/fastapi-tutorial/venv/bin/uvicorn
+          - --version
+      register: verify_uvicorn_version
+      changed_when: false
+
+    - name: Assert uvicorn version check succeeds
+      ansible.builtin.assert:
+        that:
+          - verify_uvicorn_version['rc'] == 0
+        fail_msg: "uvicorn version check failed"
+
+    - name: Verify environment file metadata
+      ansible.builtin.stat:
+        path: /opt/fastapi-tutorial/.env
+      register: verify_env_file
+
+    - name: Read environment file
+      ansible.builtin.slurp:
+        src: /opt/fastapi-tutorial/.env
+      register: verify_env_contents
+
+    - name: Assert environment file metadata and non-secret settings
+      ansible.builtin.assert:
+        that:
+          - verify_env_file['stat']['pw_name'] == 'root'
+          - verify_env_file['stat']['gr_name'] == 'root'
+          - verify_env_file['stat']['mode'] == '0644'
+          - "'PROJECT_NAME=\"FastAPI Tutorial\"' in (verify_env_contents['content'] | b64decode)"
+          - "'API_VERSION=1.0.0' in (verify_env_contents['content'] | b64decode)"
+          - (verify_env_contents['content'] | b64decode) is search('(?m)^DATABASE_URL=postgresql://fastapi:[^@]+@localhost/fastapi_db$')
+        fail_msg: "Environment file check failed"
+
+    - name: Verify fastapi-tutorial systemd unit
+      ansible.builtin.stat:
+        path: /etc/systemd/system/fastapi-tutorial.service
+      register: verify_unit_file
+
+    - name: Read fastapi-tutorial systemd unit
+      ansible.builtin.slurp:
+        src: /etc/systemd/system/fastapi-tutorial.service
+      register: verify_unit_contents
+
+    - name: Assert systemd unit exists with expected settings
+      ansible.builtin.assert:
+        that:
+          - verify_unit_file['stat']['exists']
+          - (verify_unit_contents['content'] | b64decode) is search('(?m)^Description=FastAPI Tutorial Service$')
+          - (verify_unit_contents['content'] | b64decode) is search('(?m)^After=network.target postgresql.service$')
+          - (verify_unit_contents['content'] | b64decode) is search('(?m)^Type=simple$')
+          - (verify_unit_contents['content'] | b64decode) is search('(?m)^User=root$')
+          - (verify_unit_contents['content'] | b64decode) is search('(?m)^WorkingDirectory=/opt/fastapi-tutorial$')
+          - (verify_unit_contents['content'] | b64decode) is search('(?m)^ExecStart=/opt/fastapi-tutorial/venv/bin/uvicorn app.main:app --host 0.0.0.0 --port 8000$')
+          - (verify_unit_contents['content'] | b64decode) is search('(?m)^Restart=always$')
+          - (verify_unit_contents['content'] | b64decode) is search('(?m)^WantedBy=multi-user.target$')
+        fail_msg: "fastapi-tutorial systemd unit settings are incorrect"
+
+    - name: Verify systemd unit syntax
+      ansible.builtin.command:
+        argv:
+          - systemd-analyze
+          - verify
+          - /etc/systemd/system/fastapi-tutorial.service
+      register: verify_unit_syntax
+      changed_when: false
+
+    - name: Assert systemd unit syntax is valid
+      ansible.builtin.assert:
+        that:
+          - verify_unit_syntax['rc'] == 0
+        fail_msg: "systemd unit syntax check failed"
+
+    - name: Assert fastapi-tutorial is enabled and active
+      ansible.builtin.assert:
+        that:
+          - "'fastapi-tutorial.service' in ansible_facts['services']"
+          - ansible_facts['services']['fastapi-tutorial.service']['status'] == 'enabled'
+          - ansible_facts['services']['fastapi-tutorial.service']['state'] == 'running'
+        fail_msg: "fastapi-tutorial is not enabled and active"
+
+    - name: Verify application listens on port 8000
+      ansible.builtin.wait_for:
+        host: 127.0.0.1
+        port: 8000
+        state: started
+        timeout: 10
+
+    - name: Verify application accepts HTTP connections
+      ansible.builtin.uri:
+        url: http://127.0.0.1:8000/
+        method: GET
+        return_content: false
+        status_code:
+          - 200
+          - 404
+          - 405
+          - 500
+
+    - name: Review recent fastapi-tutorial logs for startup failures
+      ansible.builtin.command:
+        argv:
+          - journalctl
+          - -u
+          - fastapi-tutorial
+          - --no-pager
+          - -n
+          - "100"
+      register: verify_fastapi_logs
+      changed_when: false
+      failed_when: false
+
+    - name: Assert recent fastapi-tutorial logs have no obvious failures
+      ansible.builtin.assert:
+        that:
+          - verify_fastapi_logs['rc'] == 0
+          - verify_fastapi_logs['stdout'] is not search('(?i)(startup failure|import error|missing dependenc|database connection error|permission problem)')
+        fail_msg: "Recent fastapi-tutorial logs contain an obvious failure"
+
+    - name: Review recent PostgreSQL logs for failures
+      ansible.builtin.command:
+        argv:
+          - journalctl
+          - -u
+          - postgresql
+          - --no-pager
+          - -n
+          - "100"
+      register: verify_postgresql_logs
+      changed_when: false
+      failed_when: false
+
+    - name: Assert recent PostgreSQL logs have no obvious failures
+      ansible.builtin.assert:
+        that:
+          - verify_postgresql_logs['rc'] == 0
+          - verify_postgresql_logs['stdout'] is not search('(?i)(startup failure|database connection error|permission problem)')
+        fail_msg: "Recent PostgreSQL logs contain an obvious failure"
