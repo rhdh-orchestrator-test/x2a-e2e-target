@@ -1,0 +1,179 @@
+# Unsupported pre-flight checks: package/version diagnostics, git status/log diagnostics, password-based
+# PostgreSQL authentication (the password is intentionally not included), exact .env content, daemon-reload/
+# unit-dump details, process listings, raw socket/lsof diagnostics, and service status text.
+---
+- name: Verify FastAPI tutorial deployment
+  hosts: all
+  gather_facts: false
+  tasks:
+    - name: Verify application requirements file exists
+      ansible.builtin.stat:
+        path: /opt/fastapi-tutorial/requirements.txt
+      register: item_requirements_file
+
+    - name: Assert application requirements file exists
+      ansible.builtin.assert:
+        that:
+          - item_requirements_file.stat.exists
+          - item_requirements_file.stat.isreg
+        fail_msg: Application requirements file is missing.
+
+    - name: Verify Python virtual environment exists
+      ansible.builtin.stat:
+        path: /opt/fastapi-tutorial/venv
+      register: item_virtualenv
+
+    - name: Assert Python virtual environment exists
+      ansible.builtin.assert:
+        that:
+          - item_virtualenv.stat.exists
+          - item_virtualenv.stat.isdir
+        fail_msg: Python virtual environment is missing.
+
+    - name: Check repository branch
+      ansible.builtin.command:
+        argv:
+          - git
+          - -C
+          - /opt/fastapi-tutorial
+          - branch
+          - --show-current
+      changed_when: false
+      register: item_repository_branch
+
+    - name: Assert main repository revision is checked out
+      ansible.builtin.assert:
+        that:
+          - item_repository_branch.stdout | trim == 'main'
+        fail_msg: Repository is not on the main revision.
+
+    - name: Gather service facts
+      ansible.builtin.service_facts:
+
+    - name: Assert PostgreSQL is enabled and active
+      ansible.builtin.assert:
+        that:
+          - "'postgresql.service' in ansible_facts.services"
+          - ansible_facts.services['postgresql.service']['state'] == 'running'
+          - ansible_facts.services['postgresql.service']['status'] == 'enabled'
+        fail_msg: PostgreSQL is not enabled and active.
+
+    - name: Assert FastAPI service is enabled and active
+      ansible.builtin.assert:
+        that:
+          - "'fastapi-tutorial.service' in ansible_facts.services"
+          - ansible_facts.services['fastapi-tutorial.service']['state'] == 'running'
+          - ansible_facts.services['fastapi-tutorial.service']['status'] == 'enabled'
+        fail_msg: FastAPI service is not enabled and active.
+
+    - name: Check PostgreSQL application role
+      ansible.builtin.command:
+        argv:
+          - sudo
+          - -u
+          - postgres
+          - psql
+          - -tAc
+          - SELECT 1 FROM pg_roles WHERE rolname='fastapi';
+      changed_when: false
+      register: item_postgresql_role
+
+    - name: Assert PostgreSQL application role exists
+      ansible.builtin.assert:
+        that:
+          - item_postgresql_role.stdout | trim == '1'
+        fail_msg: PostgreSQL application role is missing.
+
+    - name: Check PostgreSQL application database
+      ansible.builtin.command:
+        argv:
+          - sudo
+          - -u
+          - postgres
+          - psql
+          - -tAc
+          - SELECT 1 FROM pg_database WHERE datname='fastapi_db';
+      changed_when: false
+      register: item_postgresql_database
+
+    - name: Assert PostgreSQL application database exists
+      ansible.builtin.assert:
+        that:
+          - item_postgresql_database.stdout | trim == '1'
+        fail_msg: PostgreSQL application database is missing.
+
+    - name: Inspect application environment file
+      ansible.builtin.stat:
+        path: /opt/fastapi-tutorial/.env
+      register: item_environment_file
+
+    - name: Assert application environment file ownership and mode
+      ansible.builtin.assert:
+        that:
+          - item_environment_file.stat.exists
+          - item_environment_file.stat.pw_name == 'root'
+          - item_environment_file.stat.gr_name == 'root'
+          - item_environment_file.stat.mode == '0644'
+        fail_msg: Application environment file ownership or mode is incorrect.
+
+    - name: Wait for FastAPI listener
+      ansible.builtin.wait_for:
+        host: 127.0.0.1
+        port: 8000
+        state: started
+        timeout: 10
+
+    - name: Check FastAPI endpoint
+      ansible.builtin.uri:
+        url: http://127.0.0.1:8000/
+        method: GET
+        return_content: false
+        status_code: 200
+      register: item_fastapi_response
+
+    - name: Assert FastAPI endpoint returned an HTTP response
+      ansible.builtin.assert:
+        that:
+          - item_fastapi_response.status >= 100
+          - item_fastapi_response.status < 600
+        fail_msg: FastAPI endpoint did not return an HTTP response.
+
+    - name: Review PostgreSQL recent logs
+      ansible.builtin.command:
+        argv:
+          - journalctl
+          - -u
+          - postgresql
+          - --no-pager
+          - -n
+          - '50'
+      changed_when: false
+      register: item_postgresql_logs
+
+    - name: Assert PostgreSQL logs contain no listed failures
+      ansible.builtin.assert:
+        that:
+          - "'startup failure' not in item_postgresql_logs.stdout | lower"
+          - "'authentication failure' not in item_postgresql_logs.stdout | lower"
+        fail_msg: PostgreSQL logs contain a listed failure.
+
+    - name: Review FastAPI recent logs
+      ansible.builtin.command:
+        argv:
+          - journalctl
+          - -u
+          - fastapi-tutorial
+          - --no-pager
+          - -n
+          - '50'
+      changed_when: false
+      register: item_fastapi_logs
+
+    - name: Assert FastAPI logs contain no listed failures
+      ansible.builtin.assert:
+        that:
+          - "'missing python module' not in item_fastapi_logs.stdout | lower"
+          - "'uvicorn import error' not in item_fastapi_logs.stdout | lower"
+          - "'permission error' not in item_fastapi_logs.stdout | lower"
+          - "'port-binding failure' not in item_fastapi_logs.stdout | lower"
+        fail_msg: FastAPI logs contain a listed failure.
