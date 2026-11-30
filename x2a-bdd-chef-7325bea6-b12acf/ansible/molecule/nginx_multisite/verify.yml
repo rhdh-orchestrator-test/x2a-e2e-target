@@ -1,0 +1,230 @@
+---
+# Unsupported: source/data-bag export, attributes/templates/source-file review, diagnostics without stated outcomes,
+# secret-value validation, service logs, security-header details, and certificate subject/date output.
+- name: Verify nginx multisite pre-flight expectations
+  hosts: all
+  gather_facts: false
+  tasks:
+    - name: Verify explicit site variables contain actual items
+      ansible.builtin.assert:
+        that:
+          - nginx_sites is defined
+          - nginx_sites | length > 0
+          - item_site['id'] is defined
+          - item_site['document_root'] is defined
+          - item_site['ssl_enabled'] is defined
+          - "'<' not in item_site['id']"
+          - "'>' not in item_site['id']"
+        fail_msg: "Each actual nginx site must provide id, document_root, and ssl_enabled."
+      loop: "{{ nginx_sites }}"
+      loop_control:
+        loop_var: item_site
+
+    - name: Check each document root
+      ansible.builtin.stat:
+        path: "{{ item_site['document_root'] }}"
+      loop: "{{ nginx_sites }}"
+      loop_control:
+        loop_var: item_site
+      register: nginx_roots
+
+    - name: Assert document roots have mode 0755
+      ansible.builtin.assert:
+        that:
+          - item_root['stat']['exists']
+          - item_root['stat']['mode'] == '0755'
+        fail_msg: "A site document root is missing or has an unexpected mode."
+      loop: "{{ nginx_roots['results'] }}"
+      loop_control:
+        loop_var: item_root
+
+    - name: Check each index file
+      ansible.builtin.stat:
+        path: "{{ item_site['document_root'] }}/index.html"
+      loop: "{{ nginx_sites }}"
+      loop_control:
+        loop_var: item_site
+      register: nginx_indexes
+
+    - name: Assert index files have mode 0644
+      ansible.builtin.assert:
+        that:
+          - item_index['stat']['exists']
+          - item_index['stat']['mode'] == '0644'
+        fail_msg: "A site index file is missing or has an unexpected mode."
+      loop: "{{ nginx_indexes['results'] }}"
+      loop_control:
+        loop_var: item_index
+
+    - name: Check each available-site configuration
+      ansible.builtin.stat:
+        path: "/etc/nginx/sites-available/{{ item_site['id'] }}"
+      loop: "{{ nginx_sites }}"
+      loop_control:
+        loop_var: item_site
+      register: nginx_available
+
+    - name: Assert available-site configurations have mode 0644
+      ansible.builtin.assert:
+        that:
+          - item_available['stat']['exists']
+          - item_available['stat']['mode'] == '0644'
+        fail_msg: "An available-site configuration is missing or has an unexpected mode."
+      loop: "{{ nginx_available['results'] }}"
+      loop_control:
+        loop_var: item_available
+
+    - name: Resolve each enabled-site symlink
+      ansible.builtin.command:
+        argv:
+          - readlink
+          - -f
+          - "/etc/nginx/sites-enabled/{{ item_site['id'] }}"
+      loop: "{{ nginx_sites }}"
+      loop_control:
+        loop_var: item_site
+      register: nginx_links
+      changed_when: false
+
+    - name: Assert enabled-site symlinks resolve correctly
+      ansible.builtin.assert:
+        that:
+          - item_link['stdout'] == '/etc/nginx/sites-available/' ~ item_link['item']['id']
+        fail_msg: "An enabled-site symlink does not resolve to its available-site file."
+      loop: "{{ nginx_links['results'] }}"
+      loop_control:
+        loop_var: item_link
+
+    - name: Check each site-specific access log
+      ansible.builtin.stat:
+        path: "/var/log/nginx/{{ item_site['id'] }}_access.log"
+      loop: "{{ nginx_sites }}"
+      loop_control:
+        loop_var: item_site
+      register: nginx_access_logs
+
+    - name: Assert site-specific access logs exist
+      ansible.builtin.assert:
+        that: item_access['stat']['exists']
+        fail_msg: "A site-specific access log is missing."
+      loop: "{{ nginx_access_logs['results'] }}"
+      loop_control:
+        loop_var: item_access
+
+    - name: Check each site-specific error log
+      ansible.builtin.stat:
+        path: "/var/log/nginx/{{ item_site['id'] }}_error.log"
+      loop: "{{ nginx_sites }}"
+      loop_control:
+        loop_var: item_site
+      register: nginx_error_logs
+
+    - name: Assert site-specific error logs exist
+      ansible.builtin.assert:
+        that: item_error['stat']['exists']
+        fail_msg: "A site-specific error log is missing."
+      loop: "{{ nginx_error_logs['results'] }}"
+      loop_control:
+        loop_var: item_error
+
+    - name: Check TLS certificates
+      ansible.builtin.stat:
+        path: "/etc/ssl/certs/{{ item_site['id'] }}.crt"
+      loop: "{{ nginx_sites | selectattr('ssl_enabled', 'equalto', true) | list }}"
+      loop_control:
+        loop_var: item_site
+      register: nginx_certificates
+
+    - name: Check TLS private keys
+      ansible.builtin.stat:
+        path: "/etc/ssl/private/{{ item_site['id'] }}.key"
+      loop: "{{ nginx_sites | selectattr('ssl_enabled', 'equalto', true) | list }}"
+      loop_control:
+        loop_var: item_site
+      register: nginx_keys
+
+    - name: Assert TLS files exist and keys have expected ownership and mode
+      ansible.builtin.assert:
+        that:
+          - nginx_certificates['results'][item_tls['index_tls']]['stat']['exists']
+          - item_tls['stat']['exists']
+          - item_tls['stat']['pw_name'] == 'root'
+          - item_tls['stat']['gr_name'] == 'ssl-cert'
+          - item_tls['stat']['mode'] == '0640'
+        fail_msg: "A TLS certificate or private key has unexpected presence or metadata."
+      loop: "{{ nginx_keys['results'] }}"
+      loop_control:
+        loop_var: item_tls
+        index_var: index_tls
+
+    - name: Read TLS certificate moduli
+      ansible.builtin.command:
+        argv:
+          - openssl
+          - x509
+          - -noout
+          - -modulus
+          - -in
+          - "/etc/ssl/certs/{{ item_site['id'] }}.crt"
+      loop: "{{ nginx_sites | selectattr('ssl_enabled', 'equalto', true) | list }}"
+      loop_control:
+        loop_var: item_site
+      register: nginx_cert_moduli
+      changed_when: false
+
+    - name: Read TLS private-key moduli
+      ansible.builtin.command:
+        argv:
+          - openssl
+          - rsa
+          - -noout
+          - -modulus
+          - -in
+          - "/etc/ssl/private/{{ item_site['id'] }}.key"
+      loop: "{{ nginx_sites | selectattr('ssl_enabled', 'equalto', true) | list }}"
+      loop_control:
+        loop_var: item_site
+      register: nginx_key_moduli
+      changed_when: false
+
+    - name: Assert TLS certificate and private-key moduli match
+      ansible.builtin.assert:
+        that: nginx_cert_moduli['results'][item_modulus]['stdout'] == nginx_key_moduli['results'][item_modulus]['stdout']
+        fail_msg: "A TLS certificate and private key do not match."
+      loop: "{{ range(nginx_cert_moduli['results'] | length) | list }}"
+      loop_control:
+        loop_var: item_modulus
+
+    - name: Verify HTTP response behavior
+      ansible.builtin.uri:
+        url: http://127.0.0.1/
+        headers:
+          Host: "{{ item_site['id'] }}"
+        follow_redirects: none
+        return_content: false
+        status_code: "{{ 301 if (item_site['ssl_enabled'] | bool) else 200 }}"
+      loop: "{{ nginx_sites }}"
+      loop_control:
+        loop_var: item_site
+
+    - name: Verify HTTPS response behavior for TLS sites
+      ansible.builtin.uri:
+        url: https://127.0.0.1/
+        headers:
+          Host: "{{ item_site['id'] }}"
+        validate_certs: false
+        return_content: false
+        status_code: 200
+      loop: "{{ nginx_sites | selectattr('ssl_enabled', 'equalto', true) | list }}"
+      loop_control:
+        loop_var: item_site
+
+    - name: Check default site removal
+      ansible.builtin.stat:
+        path: /etc/nginx/sites-enabled/default
+      register: nginx_default
+
+    - name: Assert default site does not exist
+      ansible.builtin.assert:
+        that: not nginx_default['stat']['exists']
+        fail_msg: "The default Nginx site still exists."
