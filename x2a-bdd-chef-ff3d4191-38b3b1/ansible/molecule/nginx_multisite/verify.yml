@@ -1,0 +1,191 @@
+---
+# Unsupported pre-flight checks: package-name output, ca-cert package-name output, nginx -T
+# output, UFW numbered output, service status/log output, sysctl -p, listener checks,
+# conditional HTTP/HTTPS endpoint checks, and per-site checks because no site names or
+# document roots were supplied.
+- name: Verify nginx multisite pre-flight expectations
+  hosts: all
+  gather_facts: false
+  tasks:
+    - name: Gather service facts for nginx and fail2ban checks
+      ansible.builtin.service_facts:
+
+    - name: Verify nginx is enabled and running
+      ansible.builtin.assert:
+        that:
+          - "'nginx.service' in ansible_facts['services']"
+          - ansible_facts['services']['nginx.service']['state'] == 'running'
+          - ansible_facts['services']['nginx.service']['status'] == 'enabled'
+        fail_msg: nginx must be enabled and running.
+
+    - name: Verify fail2ban is enabled and running
+      ansible.builtin.assert:
+        that:
+          - "'fail2ban.service' in ansible_facts['services']"
+          - ansible_facts['services']['fail2ban.service']['state'] == 'running'
+          - ansible_facts['services']['fail2ban.service']['status'] == 'enabled'
+        fail_msg: fail2ban must be enabled and running.
+
+    - name: Validate nginx configuration
+      ansible.builtin.command:
+        argv:
+          - nginx
+          - -t
+      register: item_nginx_config_test
+      changed_when: false
+
+    - name: Assert nginx configuration is valid
+      ansible.builtin.assert:
+        that:
+          - item_nginx_config_test['rc'] == 0
+        fail_msg: nginx -t must succeed.
+
+    - name: Verify fail2ban jail configuration exists
+      ansible.builtin.stat:
+        path: /etc/fail2ban/jail.local
+      register: item_fail2ban_jail
+
+    - name: Assert fail2ban jail configuration exists
+      ansible.builtin.assert:
+        that:
+          - item_fail2ban_jail['stat']['exists']
+          - item_fail2ban_jail['stat']['isreg']
+        fail_msg: /etc/fail2ban/jail.local must exist as a regular file.
+
+    - name: Verify SSH daemon configuration exists
+      ansible.builtin.stat:
+        path: /etc/ssh/sshd_config
+      register: item_sshd_config
+
+    - name: Assert SSH daemon configuration exists
+      ansible.builtin.assert:
+        that:
+          - item_sshd_config['stat']['exists']
+          - item_sshd_config['stat']['isreg']
+        fail_msg: /etc/ssh/sshd_config must exist as a regular file.
+
+    - name: Validate SSH daemon configuration
+      ansible.builtin.command:
+        argv:
+          - sshd
+          - -t
+      register: item_sshd_config_test
+      changed_when: false
+
+    - name: Assert SSH daemon configuration is valid
+      ansible.builtin.assert:
+        that:
+          - item_sshd_config_test['rc'] == 0
+        fail_msg: sshd -t must succeed.
+
+    - name: Read SSH authentication settings
+      ansible.builtin.slurp:
+        src: /etc/ssh/sshd_config
+      register: item_sshd_config_content
+
+    - name: Assert root SSH login is disabled
+      ansible.builtin.assert:
+        that:
+          - item_sshd_config_content['content'] | b64decode is search('(?m)^\\s*PermitRootLogin\\s+no\\s*$')
+        fail_msg: PermitRootLogin must be set to no.
+
+    - name: Assert SSH password authentication is disabled
+      ansible.builtin.assert:
+        that:
+          - item_sshd_config_content['content'] | b64decode is search('(?m)^\\s*PasswordAuthentication\\s+no\\s*$')
+        fail_msg: PasswordAuthentication must be set to no.
+
+    - name: Verify base nginx configuration files
+      ansible.builtin.stat:
+        path: "{{ item_nginx_config_path }}"  # noqa: R114 - fixed verification paths defined in this playbook
+      loop:
+        - /etc/nginx/nginx.conf
+        - /etc/nginx/conf.d/security.conf
+      loop_control:
+        loop_var: item_nginx_config_path
+      register: item_nginx_config_files
+
+    - name: Assert base nginx configuration files exist
+      ansible.builtin.assert:
+        that:
+          - item_nginx_config_file['stat']['exists']
+          - item_nginx_config_file['stat']['isreg']
+        fail_msg: Each base nginx configuration path must exist as a regular file.
+      loop: "{{ item_nginx_config_files['results'] }}"
+      loop_control:
+        loop_var: item_nginx_config_file
+
+    - name: Verify nginx site directories
+      ansible.builtin.stat:
+        path: "{{ item_nginx_site_directory }}"  # noqa: R114 - fixed verification paths defined in this playbook
+      loop:
+        - /etc/nginx/sites-available
+        - /etc/nginx/sites-enabled
+      loop_control:
+        loop_var: item_nginx_site_directory
+      register: item_nginx_site_directories
+
+    - name: Assert nginx site directories exist
+      ansible.builtin.assert:
+        that:
+          - item_nginx_site_directory_result['stat']['exists']
+          - item_nginx_site_directory_result['stat']['isdir']
+        fail_msg: Each nginx site directory must exist.
+      loop: "{{ item_nginx_site_directories['results'] }}"
+      loop_control:
+        loop_var: item_nginx_site_directory_result
+
+    - name: Verify default nginx site is absent
+      ansible.builtin.stat:
+        path: /etc/nginx/sites-enabled/default
+      register: item_nginx_default_site
+
+    - name: Assert default nginx site is absent
+      ansible.builtin.assert:
+        that:
+          - not item_nginx_default_site['stat']['exists']
+        fail_msg: The default nginx site must be absent.
+
+    - name: Verify protected nginx token
+      ansible.builtin.stat:
+        path: /etc/nginx/secrets/site_token
+      register: item_nginx_site_token
+
+    - name: Assert protected nginx token has mode 0600
+      ansible.builtin.assert:
+        that:
+          - item_nginx_site_token['stat']['exists']
+          - item_nginx_site_token['stat']['isreg']
+          - item_nginx_site_token['stat']['mode'] == '0600'
+        fail_msg: The nginx site token must be a regular file with mode 0600.
+
+    - name: Verify sysctl security configuration exists
+      ansible.builtin.stat:
+        path: /etc/sysctl.d/99-security.conf
+      register: item_sysctl_security_config
+
+    - name: Assert sysctl security configuration exists
+      ansible.builtin.assert:
+        that:
+          - item_sysctl_security_config['stat']['exists']
+          - item_sysctl_security_config['stat']['isreg']
+        fail_msg: /etc/sysctl.d/99-security.conf must exist as a regular file.
+
+    - name: Check UFW status and configured rules
+      ansible.builtin.command:
+        argv:
+          - ufw
+          - status
+          - verbose
+      register: item_ufw_status
+      changed_when: false
+
+    - name: Assert UFW is enabled with SSH HTTP and HTTPS allowed
+      ansible.builtin.assert:
+        that:
+          - item_ufw_status['rc'] == 0
+          - item_ufw_status['stdout'] is search('(?im)^Status:\s*active')
+          - item_ufw_status['stdout'] is search('(?im)(22/tcp|OpenSSH)')
+          - item_ufw_status['stdout'] is search('(?im)(80/tcp|HTTP)')
+          - item_ufw_status['stdout'] is search('(?im)(443/tcp|HTTPS)')
+        fail_msg: UFW must be active and allow SSH, HTTP, and HTTPS.
