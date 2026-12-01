@@ -1,0 +1,27 @@
+---
+- name: Install Memcached
+  ansible.builtin.package:
+    name: memcached
+    state: present
+
+- name: Configure Memcached memory
+  ansible.builtin.lineinfile:
+    path: "{{ cache_memcached_config_file }}" # noqa: R114 - path is a role-defined platform configuration path
+    regexp: ^CACHESIZE=
+    line: CACHESIZE={{ cache_memcached_memory }}
+    create: false
+  notify: Restart Memcached
+
+- name: Configure Memcached listen address
+  ansible.builtin.lineinfile:
+    path: "{{ cache_memcached_config_file }}" # noqa: R114 - path is a role-defined platform configuration path
+    regexp: "^OPTIONS=.*-l "
+    line: OPTIONS="-l {{ cache_memcached_listen }} -p {{ cache_memcached_port }} -U {{ cache_memcached_udp_port }} -c {{ cache_memcached_maxconn }}"
+    create: false
+  notify: Restart Memcached
+
+- name: Ensure Memcached is enabled and started
+  ansible.builtin.service:
+    name: memcached
+    enabled: true
+    state: started

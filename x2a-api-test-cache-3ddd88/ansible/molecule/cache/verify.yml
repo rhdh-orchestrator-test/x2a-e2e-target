@@ -1,0 +1,177 @@
+---
+# Unsupported pre-flight checks: UDP probing, process-limit inspection, Redis CLI checks requiring
+# the vaulted password, Redis log inspection, and platform-specific service discovery diagnostics.
+- name: Verify cache services and endpoints
+  hosts: all
+  gather_facts: true
+  tasks:
+    - name: Confirm the memcached package is installed
+      ansible.builtin.package_facts:
+        manager: auto
+
+    - name: Assert that the memcached package is installed
+      ansible.builtin.assert:
+        that:
+          - "'memcached' in ansible_facts['packages']"
+        fail_msg: The memcached package is not installed.
+
+    - name: Collect service state facts
+      ansible.builtin.service_facts:
+
+    - name: Confirm memcached is active and enabled
+      ansible.builtin.assert:
+        that:
+          - "'memcached.service' in ansible_facts['services']"
+          - "ansible_facts['services']['memcached.service']['state'] == 'running'"
+          - "ansible_facts['services']['memcached.service']['status'] == 'enabled'"
+        fail_msg: The memcached service is not active and enabled.
+
+    - name: Confirm a Redis service is active and enabled
+      ansible.builtin.assert:
+        that:
+          - >-
+            ansible_facts['services'] | dict2items |
+            selectattr('key', 'match', '^redis(-server)?\\.service$') |
+            selectattr('value', 'and') |
+            selectattr('value.state', 'equalto', 'running') |
+            selectattr('value.status', 'equalto', 'enabled') |
+            list | length > 0
+        fail_msg: No active and enabled Redis service was found.
+
+    - name: Confirm the memcached process is present
+      ansible.builtin.command:
+        argv:
+          - ps
+          - aux
+      register: item_memcached_process
+      changed_when: false
+
+    - name: Assert that the memcached process is present
+      ansible.builtin.assert:
+        that:
+          - item_memcached_process['stdout'] is search('[m]emcached')
+        fail_msg: The memcached process was not found.
+
+    - name: Confirm the memcached TCP listener
+      ansible.builtin.wait_for:
+        host: 127.0.0.1
+        port: 11211
+        state: started
+        timeout: 5
+
+    - name: Verify a memcached TCP version response
+      ansible.builtin.command:
+        argv:
+          - nc
+          - -w
+          - '2'
+          - 127.0.0.1
+          - '11211'
+        stdin: "version\r\n"
+      register: item_memcached_version
+      changed_when: false
+
+    - name: Assert that memcached returns a version
+      ansible.builtin.assert:
+        that:
+          - item_memcached_version['stdout'] is search('VERSION')
+        fail_msg: Memcached did not return a version response.
+
+    - name: Verify a memcached TCP set/get round trip
+      ansible.builtin.command:
+        argv:
+          - nc
+          - -w
+          - '2'
+          - 127.0.0.1
+          - '11211'
+        stdin: "set migration_check 0 60 5\r\ncheck\r\nget migration_check\r\nquit\r\n"
+      register: item_memcached_round_trip
+      changed_when: false
+
+    - name: Assert that the memcached set/get round trip succeeds
+      ansible.builtin.assert:
+        that:
+          - item_memcached_round_trip['stdout'] is search('STORED')
+          - item_memcached_round_trip['stdout'] is search('check')
+        fail_msg: The memcached TCP set/get round trip failed.
+
+    - name: Check the memcached log directory
+      ansible.builtin.stat:
+        path: /var/log/memcached
+      register: item_memcached_log_directory
+
+    - name: Assert that the memcached log directory exists
+      ansible.builtin.assert:
+        that:
+          - item_memcached_log_directory['stat']['exists']
+          - item_memcached_log_directory['stat']['isdir']
+        fail_msg: The memcached log directory is missing.
+
+    - name: Check the memcached runtime directory
+      ansible.builtin.stat:
+        path: /var/run/memcached
+      register: item_memcached_runtime_directory
+
+    - name: Assert that the memcached runtime directory exists
+      ansible.builtin.assert:
+        that:
+          - item_memcached_runtime_directory['stat']['exists']
+          - item_memcached_runtime_directory['stat']['isdir']
+        fail_msg: The memcached runtime directory is missing.
+
+    - name: Check the Redis configuration file
+      ansible.builtin.stat:
+        path: /etc/redis/6379.conf
+      register: item_redis_configuration
+
+    - name: Assert that the Redis configuration file exists
+      ansible.builtin.assert:
+        that:
+          - item_redis_configuration['stat']['exists']
+          - item_redis_configuration['stat']['isreg']
+        fail_msg: The Redis configuration file is missing.
+
+    - name: Read the Redis configuration
+      ansible.builtin.slurp:
+        src: /etc/redis/6379.conf
+      register: item_redis_configuration_content
+
+    - name: Assert that removed Redis directives are absent
+      ansible.builtin.assert:
+        that:
+          - >-
+            (item_redis_configuration_content['content'] | b64decode) is not
+            search('(?m)^(replica-serve-stale-data|replica-read-only|repl-ping-replica-period|client-output-buffer-limit|replica-priority)')
+        fail_msg: A removed Redis replication directive is still present.
+
+    - name: Confirm the Redis TCP listener
+      ansible.builtin.wait_for:
+        host: 127.0.0.1
+        port: 6379
+        state: started
+        timeout: 5
+
+    - name: Check the Redis PID directory
+      ansible.builtin.stat:
+        path: /run/redis
+      register: item_redis_pid_directory
+
+    - name: Assert that the Redis PID directory exists
+      ansible.builtin.assert:
+        that:
+          - item_redis_pid_directory['stat']['exists']
+          - item_redis_pid_directory['stat']['isdir']
+        fail_msg: The Redis PID directory is missing.
+
+    - name: Check the Redis log directory
+      ansible.builtin.stat:
+        path: /var/log/redis
+      register: item_redis_log_directory
+
+    - name: Assert that the Redis log directory exists
+      ansible.builtin.assert:
+        that:
+          - item_redis_log_directory['stat']['exists']
+          - item_redis_log_directory['stat']['isdir']
+        fail_msg: The Redis log directory is missing.
