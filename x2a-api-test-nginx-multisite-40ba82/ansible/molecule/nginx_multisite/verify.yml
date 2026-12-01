@@ -1,0 +1,235 @@
+---
+# Unsupported pre-flight checks: package/service status, unqualified configuration grep output,
+# certificate subject/date output, SSH hardening (conditional on verified attributes), sysctl values,
+# response security-header grep output, and log diagnostics have no stated expected result here.
+- name: Verify nginx multisite pre-flight expectations
+  hosts: all
+  gather_facts: false
+  tasks:
+    - name: Verify required site content files and ownership
+      ansible.builtin.stat:
+        path: "{{ item_content['path'] }}"
+      loop:
+        - path: /var/www/ci.cluster.local/index.html
+          owner: nginx
+          group: nginx
+          mode: "0644"
+        - path: /var/www/status.cluster.local/index.html
+          owner: nginx
+          group: nginx
+          mode: "0644"
+        - path: /var/www/test.cluster.local/index.html
+          owner: nginx
+          group: nginx
+          mode: "0644"
+      loop_control:
+        loop_var: item_content
+      register: content_files
+
+    - name: Assert required site content files and ownership
+      ansible.builtin.assert:
+        that:
+          - item_content_result['stat']['exists']
+          - item_content_result['stat']['isreg']
+          - item_content_result['stat']['pw_name'] == item_content_result['item']['owner']
+          - item_content_result['stat']['gr_name'] == item_content_result['item']['group']
+          - item_content_result['stat']['mode'] == item_content_result['item']['mode']
+      loop: "{{ content_files['results'] }}"
+      loop_control:
+        loop_var: item_content_result
+
+    - name: Verify site configuration links
+      ansible.builtin.stat:
+        path: "{{ item_site_link['path'] }}"
+        follow: false
+      loop:
+        - path: /etc/nginx/sites-enabled/ci.cluster.local
+        - path: /etc/nginx/sites-enabled/status.cluster.local
+        - path: /etc/nginx/sites-enabled/test.cluster.local
+      loop_control:
+        loop_var: item_site_link
+      register: site_links
+
+    - name: Assert site configuration links exist
+      ansible.builtin.assert:
+        that:
+          - item_site_link_result['stat']['exists']
+          - item_site_link_result['stat']['islnk']
+      loop: "{{ site_links['results'] }}"
+      loop_control:
+        loop_var: item_site_link_result
+
+    - name: Verify the default nginx site is absent
+      ansible.builtin.stat:
+        path: /etc/nginx/sites-enabled/default
+      register: default_site
+
+    - name: Assert the default nginx site is absent
+      ansible.builtin.assert:
+        that:
+          - not default_site['stat']['exists']
+
+    - name: Verify certificates and private keys exist
+      ansible.builtin.stat:
+        path: "{{ item_certificate['path'] }}"
+      loop:
+        - path: /etc/ssl/certs/ci.cluster.local.crt
+        - path: /etc/ssl/private/ci.cluster.local.key
+        - path: /etc/ssl/certs/status.cluster.local.crt
+        - path: /etc/ssl/private/status.cluster.local.key
+        - path: /etc/ssl/certs/test.cluster.local.crt
+        - path: /etc/ssl/private/test.cluster.local.key
+      loop_control:
+        loop_var: item_certificate
+      register: certificate_files
+
+    - name: Assert certificates and private keys exist
+      ansible.builtin.assert:
+        that:
+          - item_certificate_result['stat']['exists']
+          - item_certificate_result['stat']['isreg']
+      loop: "{{ certificate_files['results'] }}"
+      loop_control:
+        loop_var: item_certificate_result
+
+    - name: Verify private key ownership and modes
+      ansible.builtin.stat:
+        path: "{{ item_key['path'] }}"
+      loop:
+        - path: /etc/ssl/private/ci.cluster.local.key
+        - path: /etc/ssl/private/status.cluster.local.key
+        - path: /etc/ssl/private/test.cluster.local.key
+      loop_control:
+        loop_var: item_key
+      register: private_keys
+
+    - name: Assert private key ownership and modes
+      ansible.builtin.assert:
+        that:
+          - item_key_result['stat']['pw_name'] == 'root'
+          - item_key_result['stat']['gr_name'] == 'ssl-cert'
+          - item_key_result['stat']['mode'] == '0640'
+      loop: "{{ private_keys['results'] }}"
+      loop_control:
+        loop_var: item_key_result
+
+    - name: Verify the private-key directory ownership and mode
+      ansible.builtin.stat:
+        path: /etc/ssl/private
+      register: private_key_directory
+
+    - name: Assert the private-key directory ownership and mode
+      ansible.builtin.assert:
+        that:
+          - private_key_directory['stat']['pw_name'] == 'root'
+          - private_key_directory['stat']['gr_name'] == 'ssl-cert'
+          - private_key_directory['stat']['mode'] == '0710'
+
+    - name: Verify the nginx site token file
+      ansible.builtin.stat:
+        path: /etc/nginx/secrets/site_token
+      register: site_token
+
+    - name: Assert the nginx site token ownership and mode
+      ansible.builtin.assert:
+        that:
+          - site_token['stat']['exists']
+          - site_token['stat']['pw_name'] == 'root'
+          - site_token['stat']['gr_name'] == 'root'
+          - site_token['stat']['mode'] == '0600'
+
+    - name: Verify HTTP redirects for each site
+      ansible.builtin.uri:
+        url: http://127.0.0.1/
+        headers:
+          Host: "{{ item_http_site['host'] }}"
+        follow_redirects: none
+        return_content: false
+        status_code: [301, 302, 307, 308]
+      loop:
+        - host: ci.cluster.local
+        - host: status.cluster.local
+        - host: test.cluster.local
+      loop_control:
+        loop_var: item_http_site
+      register: http_redirects
+
+    - name: Assert HTTP redirects to HTTPS for each site
+      ansible.builtin.assert:
+        that:
+          - item_http_redirect['status'] in [301, 302, 307, 308]
+          - item_http_redirect['location'] == 'https://' ~ item_http_redirect['item']['host'] ~ '/'
+      loop: "{{ http_redirects['results'] }}"
+      loop_control:
+        loop_var: item_http_redirect
+
+    - name: Verify successful HTTPS responses for each site
+      ansible.builtin.uri:
+        url: "https://127.0.0.1/"
+        headers:
+          Host: "{{ item_https_site['host'] }}"
+        validate_certs: false
+        return_content: false
+        status_code: 200
+      loop:
+        - host: ci.cluster.local
+        - host: status.cluster.local
+        - host: test.cluster.local
+      loop_control:
+        loop_var: item_https_site
+
+    - name: Verify UFW status and required allowed ports
+      ansible.builtin.command:
+        argv:
+          - ufw
+          - status
+          - verbose
+      changed_when: false
+      register: ufw_status
+
+    - name: Assert UFW is active with deny default and required ports allowed
+      ansible.builtin.assert:
+        that:
+          - "'Status: active' in ufw_status['stdout']"
+          - "'Default: deny (incoming)' in ufw_status['stdout']"
+          - "'22/tcp' in ufw_status['stdout']"
+          - "'80/tcp' in ufw_status['stdout']"
+          - "'443/tcp' in ufw_status['stdout']"
+
+    - name: Verify fail2ban jails
+      ansible.builtin.command:
+        argv:
+          - fail2ban-client
+          - status
+          - "{{ item_jail['name'] }}"
+      changed_when: false
+      loop:
+        - name: sshd
+        - name: nginx-http-auth
+        - name: nginx-limit-req
+        - name: nginx-botsearch
+      loop_control:
+        loop_var: item_jail
+      register: fail2ban_jails
+
+    - name: Assert fail2ban jails are available
+      ansible.builtin.assert:
+        that:
+          - item_jail_result['rc'] == 0
+          - "item_jail_result['item']['name'] in item_jail_result['stdout']"
+      loop: "{{ fail2ban_jails['results'] }}"
+      loop_control:
+        loop_var: item_jail_result
+
+    - name: Verify expected listening TCP ports
+      ansible.builtin.wait_for:
+        host: 127.0.0.1
+        port: "{{ item_listen['port'] }}"
+        state: started
+        timeout: 10
+      loop:
+        - port: 22
+        - port: 80
+        - port: 443
+      loop_control:
+        loop_var: item_listen

@@ -1,0 +1,116 @@
+---
+- name: Install security packages
+  ansible.builtin.package:
+    name:
+      - fail2ban
+      - ufw
+      - openssh-server
+      - "{{ 'procps-ng' if ansible_facts.os_family == 'RedHat' else 'procps' }}"
+    state: present
+
+- name: Enable and start fail2ban
+  ansible.builtin.service:
+    name: fail2ban
+    enabled: true
+    state: started
+  when: nginx_multisite_fail2ban_enabled | default(true)
+
+- name: Deploy fail2ban configuration
+  ansible.builtin.template:
+    src: fail2ban.jail.local.j2
+    dest: /etc/fail2ban/jail.local
+    mode: "0644"
+    backup: true
+  when: nginx_multisite_fail2ban_enabled | default(true)
+  register: nginx_multisite_fail2ban_config
+
+- name: Restart fail2ban after configuration change  # noqa: L039 - registered by the preceding task
+  ansible.builtin.service:
+    name: fail2ban
+    state: restarted
+  when: nginx_multisite_fail2ban_config is changed
+
+- name: Check UFW status
+  ansible.builtin.command:
+    argv: [ufw, status]
+  register: nginx_multisite_ufw_status
+  changed_when: false
+  when: nginx_multisite_ufw_enabled | default(true)
+
+- name: Set UFW default incoming policy  # noqa: L039 - status is registered by the preceding UFW check
+  ansible.builtin.command:
+    argv: [ufw, --force, default, deny]
+  when:
+    - nginx_multisite_ufw_enabled | default(true)
+    - "'Default: deny (incoming)' not in nginx_multisite_ufw_status.stdout"
+  changed_when: true
+
+- name: Allow required UFW ports  # noqa: L039 - status is registered by the preceding UFW check
+  ansible.builtin.command:  # noqa: R101 - fixed ufw command with role-defined loop values
+    argv:
+      - ufw
+      - allow
+      - "{{ item_ufw_rule }}"
+  when:
+    - nginx_multisite_ufw_enabled | default(true)
+    - item_ufw_rule not in nginx_multisite_ufw_status.stdout
+  changed_when: true
+  loop:
+    - 22/tcp
+    - 80/tcp
+    - 443/tcp
+  loop_control:
+    loop_var: item_ufw_rule
+
+- name: Enable UFW  # noqa: L039 - status is registered by the preceding UFW check
+  ansible.builtin.command:
+    argv: [ufw, --force, enable]
+  when:
+    - nginx_multisite_ufw_enabled | default(true)
+    - "'Status: active' not in nginx_multisite_ufw_status.stdout"
+  changed_when: true
+
+- name: Deploy sysctl security configuration
+  ansible.builtin.template:
+    src: sysctl-security.conf.j2
+    dest: /etc/sysctl.d/99-security.conf
+    mode: "0644"
+    backup: true
+  register: nginx_multisite_sysctl_config
+
+- name: Apply sysctl security configuration  # noqa: L039 - registered by the preceding template task
+  ansible.builtin.command:
+    argv: [sysctl, -p, /etc/sysctl.d/99-security.conf]
+  when: nginx_multisite_sysctl_config is changed
+  changed_when: true
+
+- name: Check SSH daemon configuration
+  ansible.builtin.stat:
+    path: /etc/ssh/sshd_config
+  register: nginx_multisite_sshd_config
+
+- name: Disable root SSH login  # noqa: L039 - SSH config stat is registered by the preceding task
+  ansible.builtin.lineinfile:
+    path: /etc/ssh/sshd_config
+    regexp: ^#?PermitRootLogin.*
+    line: PermitRootLogin no
+    create: false
+    backup: true
+  when: (nginx_multisite_ssh_disable_root | default(true)) and nginx_multisite_sshd_config.stat.exists
+  register: nginx_multisite_root_ssh
+
+- name: Disable SSH password authentication  # noqa: L039 - SSH config stat is registered by the preceding task
+  ansible.builtin.lineinfile:
+    path: /etc/ssh/sshd_config
+    regexp: ^#?PasswordAuthentication.*
+    line: PasswordAuthentication no
+    create: false
+    backup: true
+  when: (not (nginx_multisite_ssh_password_auth | default(false))) and nginx_multisite_sshd_config.stat.exists
+  register: nginx_multisite_password_ssh
+
+- name: Restart SSH service after hardening  # noqa: L039 - change results are registered by the preceding tasks
+  ansible.builtin.service:
+    name: "{{ nginx_multisite_ssh_service | default('sshd') }}"
+    state: restarted
+  when: (nginx_multisite_root_ssh is changed) or (nginx_multisite_password_ssh is changed)
