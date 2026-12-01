@@ -1,0 +1,98 @@
+---
+- name: Render fail2ban configuration
+  ansible.builtin.template:
+    src: fail2ban.jail.local.j2
+    dest: /etc/fail2ban/jail.local
+    mode: "0644"
+  when: nginx_multisite_fail2ban_enabled | bool
+  notify: Restart fail2ban
+
+- name: Configure fail2ban service
+  ansible.builtin.service:
+    name: fail2ban
+    enabled: true
+    state: started
+  when: nginx_multisite_fail2ban_enabled | bool
+
+- name: Configure UFW default incoming policy
+  ansible.builtin.command:
+    argv:
+      - ufw
+      - default
+      - deny
+      - incoming
+  when: nginx_multisite_ufw_enabled | bool
+  register: nginx_multisite_ufw_default
+  changed_when: "'updated' in nginx_multisite_ufw_default.stdout | lower or 'changed' in nginx_multisite_ufw_default.stdout | lower"
+
+- name: Allow SSH through UFW
+  ansible.builtin.command:
+    argv:
+      - ufw
+      - allow
+      - ssh
+  when: nginx_multisite_ufw_enabled | bool
+  register: nginx_multisite_ufw_ssh
+  changed_when: "'skipping' not in nginx_multisite_ufw_ssh.stdout | lower"
+
+- name: Allow HTTP through UFW
+  ansible.builtin.command:
+    argv:
+      - ufw
+      - allow
+      - http
+  when: nginx_multisite_ufw_enabled | bool
+  register: nginx_multisite_ufw_http
+  changed_when: "'skipping' not in nginx_multisite_ufw_http.stdout | lower"
+
+- name: Allow HTTPS through UFW
+  ansible.builtin.command:
+    argv:
+      - ufw
+      - allow
+      - https
+  when: nginx_multisite_ufw_enabled | bool
+  register: nginx_multisite_ufw_https
+  changed_when: "'skipping' not in nginx_multisite_ufw_https.stdout | lower"
+
+- name: Enable UFW
+  ansible.builtin.command:
+    argv:
+      - ufw
+      - --force
+      - enable
+  when: nginx_multisite_ufw_enabled | bool
+  register: nginx_multisite_ufw_enable
+  changed_when: "'already active' not in nginx_multisite_ufw_enable.stdout | lower"
+
+- name: Render sysctl security configuration
+  ansible.builtin.template:
+    src: sysctl-security.conf.j2
+    dest: /etc/sysctl.d/99-nginx-multisite-security.conf
+    mode: "0644"
+  notify: Reload sysctl
+
+- name: Check whether SSH configuration exists
+  ansible.builtin.stat:
+    path: /etc/ssh/sshd_config
+  register: nginx_multisite_sshd_config
+
+- name: Configure SSH root login
+  ansible.builtin.lineinfile:
+    path: /etc/ssh/sshd_config
+    regexp: ^#?PermitRootLogin
+    line: PermitRootLogin no
+    backup: true
+    create: false
+  when: nginx_multisite_disable_root | bool and nginx_multisite_sshd_config.stat.exists # noqa: L039 - registered by the preceding stat task
+  notify: Reload sshd
+
+- name: Configure SSH password authentication
+  ansible.builtin.lineinfile:
+    path: /etc/ssh/sshd_config
+    regexp: ^#?PasswordAuthentication
+    line: PasswordAuthentication no
+    backup: true
+    create: false
+  when: not nginx_multisite_password_auth | bool and nginx_multisite_sshd_config.stat.exists # noqa: L039 - registered by the preceding stat task
+  notify: Reload sshd

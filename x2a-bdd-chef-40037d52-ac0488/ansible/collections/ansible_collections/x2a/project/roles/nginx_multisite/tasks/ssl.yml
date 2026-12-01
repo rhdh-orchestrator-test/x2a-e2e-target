@@ -1,0 +1,68 @@
+---
+- name: Create SSL certificate directory
+  ansible.builtin.file:
+    path: "{{ nginx_multisite_ssl_certificate_path }}" # noqa: R114 - path from role defaults
+    state: directory
+    mode: "0755"
+
+- name: Create SSL private key group
+  ansible.builtin.group:
+    name: ssl-cert
+    state: present
+
+- name: Create SSL private key directory
+  ansible.builtin.file:
+    path: "{{ nginx_multisite_ssl_private_key_path }}" # noqa: R114 - path from role defaults
+    state: directory
+    group: ssl-cert
+    mode: "0710"
+
+- name: Generate private keys for SSL sites # noqa: R101 - command arguments use role-defined SSL paths and site names
+  ansible.builtin.command:
+    argv:
+      - openssl
+      - genrsa
+      - -out
+      - "{{ nginx_multisite_ssl_private_key_path }}/{{ item_ssl['key'] }}.key"
+      - "2048"
+    creates: "{{ nginx_multisite_ssl_private_key_path }}/{{ item_ssl['key'] }}.key" # noqa: R114 - path from role-defined sites
+  when: item_ssl['value']['ssl_enabled'] | default(false)
+  loop: "{{ nginx_multisite_sites | dict2items }}"
+  loop_control:
+    loop_var: item_ssl
+  no_log: "{{ nginx_multisite_secure_logging }}"
+
+- name: Create self-signed certificates for SSL sites # noqa: R101 - command arguments use role-defined SSL paths and site names
+  ansible.builtin.command:
+    argv:
+      - openssl
+      - req
+      - -new
+      - -x509
+      - -key
+      - "{{ nginx_multisite_ssl_private_key_path }}/{{ item_cert['key'] }}.key"
+      - -out
+      - "{{ nginx_multisite_ssl_certificate_path }}/{{ item_cert['key'] }}.crt"
+      - -days
+      - "365"
+      - -subj
+      - "/C=US/ST=Example/L=Example/O=Example Org/OU=IT/CN={{ item_cert['key'] }}/emailAddress=admin@example.com"
+    creates: "{{ nginx_multisite_ssl_certificate_path }}/{{ item_cert['key'] }}.crt" # noqa: R114 - path from role-defined sites
+  when: item_cert['value']['ssl_enabled'] | default(false)
+  loop: "{{ nginx_multisite_sites | dict2items }}"
+  loop_control:
+    loop_var: item_cert
+  no_log: "{{ nginx_multisite_secure_logging }}"
+
+- name: Set private key ownership and permissions
+  ansible.builtin.file:
+    path: "{{ nginx_multisite_ssl_private_key_path }}/{{ item_key['key'] }}.key" # noqa: R114 - path from role-defined sites
+    state: file
+    owner: root
+    group: ssl-cert
+    mode: "0640"
+  when: item_key['value']['ssl_enabled'] | default(false)
+  loop: "{{ nginx_multisite_sites | dict2items }}"
+  loop_control:
+    loop_var: item_key
+  no_log: "{{ nginx_multisite_secure_logging }}"
