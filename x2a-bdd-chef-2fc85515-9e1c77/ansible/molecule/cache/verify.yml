@@ -1,0 +1,144 @@
+# Unsupported pre-flight checks: Redis service unit is unspecified; Redis authentication and
+# Redis SET/GET/DEL checks require a secret variable that is not provided; UDP protocol
+# probing, PID-directory listings, log diagnostics, and commands without stated outcomes
+# are not translated.
+---
+- name: Verify cache services
+  hosts: all
+  gather_facts: false
+  tasks:
+    - name: Gather service facts for the memcached service check
+      ansible.builtin.service_facts:
+
+    - name: Verify memcached is running
+      ansible.builtin.assert:
+        that:
+          - "'memcached.service' in ansible_facts['services']"
+          - ansible_facts['services']['memcached.service']['state'] == 'running'
+        fail_msg: memcached is not running.
+
+    - name: Verify memcached is enabled
+      ansible.builtin.command:
+        argv:
+          - systemctl
+          - is-enabled
+          - memcached
+      changed_when: false
+      register: memcached_enabled
+
+    - name: Assert memcached is enabled
+      ansible.builtin.assert:
+        that:
+          - memcached_enabled['rc'] == 0
+          - memcached_enabled['stdout'] | trim == 'enabled'
+        fail_msg: memcached is not enabled.
+
+    - name: Verify memcached TCP endpoint
+      ansible.builtin.wait_for:
+        host: 127.0.0.1
+        port: 11211
+        state: started
+        timeout: 2
+
+    - name: Verify memcached UDP endpoint is listening
+      ansible.builtin.command:
+        argv:
+          - ss
+          - -H
+          - -u
+          - -l
+          - -n
+      changed_when: false
+      register: memcached_udp_socket
+
+    - name: Assert memcached UDP endpoint is listening
+      ansible.builtin.assert:
+        that:
+          - memcached_udp_socket['rc'] == 0
+          - memcached_udp_socket['stdout'] is search('(^|\\n)\\s*UNCONN\\s+[^\\n]*:11211\\s')
+        fail_msg: memcached UDP port 11211 is not listening.
+
+    - name: Verify memcached responds to the version protocol request
+      ansible.builtin.command:
+        argv:
+          - nc
+          - -w
+          - '2'
+          - 127.0.0.1
+          - '11211'
+        stdin: "version\r\n"
+      changed_when: false
+      register: memcached_version
+
+    - name: Assert memcached version response
+      ansible.builtin.assert:
+        that:
+          - memcached_version['rc'] == 0
+          - memcached_version['stdout'] is search('(?m)^VERSION\\s')
+        fail_msg: memcached did not return a version response.
+
+    - name: Verify memcached responds to the stats protocol request
+      ansible.builtin.command:
+        argv:
+          - nc
+          - -w
+          - '2'
+          - 127.0.0.1
+          - '11211'
+        stdin: "stats\r\n"
+      changed_when: false
+      register: memcached_stats
+
+    - name: Assert memcached stats response
+      ansible.builtin.assert:
+        that:
+          - memcached_stats['rc'] == 0
+          - memcached_stats['stdout'] is search('(?m)^STAT\\s')
+        fail_msg: memcached did not return a stats response.
+
+    - name: Verify Redis configuration file exists
+      ansible.builtin.stat:
+        path: /etc/redis/6379.conf
+      register: redis_config
+
+    - name: Assert Redis configuration file exists
+      ansible.builtin.assert:
+        that:
+          - redis_config['stat']['exists']
+          - redis_config['stat']['isreg']
+        fail_msg: Redis configuration file is missing.
+
+    - name: Read Redis configuration for removed-directive verification
+      ansible.builtin.slurp:
+        src: /etc/redis/6379.conf
+      register: redis_config_content
+
+    - name: Assert removed Redis directives are not active
+      ansible.builtin.assert:
+        that:
+          - >-
+            (redis_config_content['content'] | b64decode) is not search(
+            '(?m)^[[:space:]]*(replica-serve-stale-data|replica-read-only|repl-ping-replica-period|client-output-buffer-limit|replica-priority)[[:space:]]')
+        fail_msg: Removed Redis directives are still active.
+
+    - name: Verify Redis log directory metadata
+      ansible.builtin.stat:
+        path: /var/log/redis
+      register: redis_log_directory
+
+    - name: Assert Redis log directory ownership and mode
+      ansible.builtin.assert:
+        that:
+          - redis_log_directory['stat']['exists']
+          - redis_log_directory['stat']['isdir']
+          - redis_log_directory['stat']['pw_name'] == 'redis'
+          - redis_log_directory['stat']['gr_name'] == 'redis'
+          - redis_log_directory['stat']['mode'] == '0755'
+        fail_msg: Redis log directory metadata is incorrect.
+
+    - name: Verify Redis TCP endpoint
+      ansible.builtin.wait_for:
+        host: 127.0.0.1
+        port: 6379
+        state: started
+        timeout: 2

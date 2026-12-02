@@ -1,0 +1,38 @@
+---
+- name: Configure Redis and cache directories
+  ansible.builtin.include_role:
+    name: eloy.redis.redis  # noqa: L038 - role is declared in this role's requirements.yml and resolved when dependencies are installed
+  no_log: "{{ cache_secure_logging }}"
+  vars:
+    redis_version: "7.2"
+    redis_install_method: package
+    redis_port: 6379
+    redis_requirepass: "{{ redis_password }}"
+    redis_cluster_enabled: false
+    redis_sentinel_enabled: false
+    redis_replication_enabled: false
+    redis_aof_enabled: false
+    redis_rdb_enabled: true
+
+- name: Ensure Redis log directory exists
+  ansible.builtin.file:
+    path: /var/log/redis
+    state: directory
+    owner: redis
+    group: redis
+    mode: "0755"
+
+- name: Remove legacy replication directives from Redis configuration
+  ansible.builtin.replace:
+    path: /etc/redis/6379.conf
+    regexp: ^(replica-serve-stale-data|replica-read-only|repl-ping-replica-period|client-output-buffer-limit|replica-priority).*$
+    replace: ""
+    backup: true
+  notify: Restart Redis
+  no_log: "{{ cache_secure_logging }}"
+
+- name: Ensure Redis service is enabled and started
+  ansible.builtin.service:
+    name: redis
+    enabled: true
+    state: started
