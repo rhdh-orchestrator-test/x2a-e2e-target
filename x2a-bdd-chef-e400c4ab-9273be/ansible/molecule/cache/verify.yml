@@ -1,0 +1,204 @@
+---
+# Unsupported pre-flight checks: OS/package-manager identification; process listings; service
+# command/log inspection; Redis authenticated and unauthenticated redis-cli checks; effective
+# service command inspection; Redis INFO checks; disk-space check; and template render counts.
+- name: Verify cache services and configuration
+  hosts: all
+  gather_facts: true
+  tasks:
+    - name: Gather service facts for cache service checks
+      ansible.builtin.service_facts:
+
+    - name: Verify the Redis service account exists
+      ansible.builtin.getent:
+        database: passwd
+        key: redis
+
+    - name: Assert that the Redis service account exists
+      ansible.builtin.assert:
+        that:
+          - ansible_facts.getent_passwd['redis'] is defined
+        fail_msg: Redis service account is missing.
+
+    - name: Assert that the Memcached service unit exists
+      ansible.builtin.assert:
+        that:
+          - "'memcached.service' in ansible_facts.services"
+        fail_msg: Memcached service unit was not found.
+
+    - name: Select the available Redis service unit
+      ansible.builtin.set_fact:
+        cache_redis_unit: >-
+          {{ 'redis-server.service' if 'redis-server.service' in ansible_facts.services
+             else 'redis.service' if 'redis.service' in ansible_facts.services else '' }}
+
+    - name: Assert that a supported Redis service unit exists
+      ansible.builtin.assert:
+        that:
+          - cache_redis_unit | length > 0
+        fail_msg: Neither redis-server nor redis service unit was found.
+
+    - name: Assert that Memcached is running and enabled
+      ansible.builtin.assert:
+        that:
+          - ansible_facts.services['memcached.service']['state'] == 'running'
+          - ansible_facts.services['memcached.service']['status'] == 'enabled'
+        fail_msg: Memcached is not running and enabled.
+
+    - name: Assert that Redis is running and enabled
+      ansible.builtin.assert:
+        that:
+          - ansible_facts.services[cache_redis_unit]['state'] == 'running'
+          - ansible_facts.services[cache_redis_unit]['status'] == 'enabled'
+        fail_msg: Redis is not running and enabled.
+
+    - name: Verify Memcached TCP port 11211 is listening
+      ansible.builtin.wait_for:
+        host: 127.0.0.1
+        port: 11211
+        state: started
+        timeout: 5
+
+    - name: Verify Redis TCP port 6379 is listening
+      ansible.builtin.wait_for:
+        host: 127.0.0.1
+        port: 6379
+        state: started
+        timeout: 5
+
+    - name: Inspect Memcached TCP listener
+      ansible.builtin.command:
+        argv:
+          - ss
+          - -tlnp
+          - --
+      register: cache_memcached_tcp_listener
+      changed_when: false
+
+    - name: Assert Memcached TCP listener uses port 11211
+      ansible.builtin.assert:
+        that:
+          - "':11211' in cache_memcached_tcp_listener.stdout"
+        fail_msg: Memcached TCP listener on port 11211 was not found.
+
+    - name: Inspect Memcached UDP listener
+      ansible.builtin.command:
+        argv:
+          - ss
+          - -ulnp
+          - --
+      register: cache_memcached_udp_listener
+      changed_when: false
+
+    - name: Assert Memcached UDP listener uses port 11211
+      ansible.builtin.assert:
+        that:
+          - "':11211' in cache_memcached_udp_listener.stdout"
+        fail_msg: Memcached UDP listener on port 11211 was not found.
+
+    - name: Verify the Memcached protocol
+      ansible.builtin.command:
+        argv:
+          - nc
+          - -w
+          - '2'
+          - 127.0.0.1
+          - '11211'
+        stdin: "version\r\nquit\r\n"
+      register: cache_memcached_protocol
+      changed_when: false
+
+    - name: Assert Memcached returns a version response
+      ansible.builtin.assert:
+        that:
+          - "'VERSION' in cache_memcached_protocol.stdout"
+        fail_msg: Memcached did not return a VERSION response.
+
+    - name: Verify the Redis runtime PID directory
+      ansible.builtin.stat:
+        path: /run/redis
+      register: cache_redis_pid_directory
+
+    - name: Assert the Redis runtime PID directory exists
+      ansible.builtin.assert:
+        that:
+          - cache_redis_pid_directory.stat.exists
+          - cache_redis_pid_directory.stat.isdir
+        fail_msg: Redis runtime PID directory /run/redis is missing.
+
+    - name: Verify the Redis log directory
+      ansible.builtin.stat:
+        path: /var/log/redis
+      register: cache_redis_log_directory
+
+    - name: Assert Redis log directory ownership and mode
+      ansible.builtin.assert:
+        that:
+          - cache_redis_log_directory.stat.exists
+          - cache_redis_log_directory.stat.isdir
+          - cache_redis_log_directory.stat.pw_name == 'redis'
+          - cache_redis_log_directory.stat.gr_name == 'redis'
+          - cache_redis_log_directory.stat.mode == '0755'
+        fail_msg: Redis log directory does not have the expected ownership or mode.
+
+    - name: Verify the Redis configuration file
+      ansible.builtin.stat:
+        path: /etc/redis/6379.conf
+      register: cache_redis_configuration
+
+    - name: Assert the Redis configuration file exists
+      ansible.builtin.assert:
+        that:
+          - cache_redis_configuration.stat.exists
+          - cache_redis_configuration.stat.isreg
+        fail_msg: Redis configuration /etc/redis/6379.conf is missing.
+
+    - name: Inspect Redis port and authentication settings
+      ansible.builtin.command:
+        argv:
+          - grep
+          - -E
+          - ^[[:space:]]*(port|requirepass)[[:space:]]
+          - /etc/redis/6379.conf
+      register: cache_redis_settings
+      changed_when: false
+
+    - name: Assert Redis configuration contains port and authentication settings
+      ansible.builtin.assert:
+        that:
+          - "cache_redis_settings.rc == 0"
+          - "cache_redis_settings.stdout is search('(?m)^[[:space:]]*port[[:space:]]+')"
+          - "cache_redis_settings.stdout is search('(?m)^[[:space:]]*requirepass[[:space:]]+')"
+        fail_msg: Redis port and authentication settings were not found.
+
+    - name: Inspect Redis replication directives
+      ansible.builtin.command:
+        argv:
+          - grep
+          - -E
+          - ^[[:space:]]*(replica-serve-stale-data|replica-read-only|repl-ping-replica-period|client-output-buffer-limit|replica-priority)
+          - /etc/redis/6379.conf
+      register: cache_redis_replication_directives
+      changed_when: false
+      failed_when: false
+
+    - name: Assert Redis replication directives are absent
+      ansible.builtin.assert:
+        that:
+          - cache_redis_replication_directives.rc == 1
+        fail_msg: Redis replication directives remain in the configuration.
+
+    - name: Inspect Redis TCP listener
+      ansible.builtin.command:
+        argv:
+          - ss
+          - -tlnp
+          - --
+      register: cache_redis_tcp_listener
+      changed_when: false
+
+    - name: Assert Redis TCP listener uses port 6379
+      ansible.builtin.assert:
+        that:
+          - "':6379' in cache_redis_tcp_listener.stdout"
+        fail_msg: Redis TCP listener on port 6379 was not found.
