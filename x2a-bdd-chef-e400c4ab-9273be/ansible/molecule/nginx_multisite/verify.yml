@@ -1,0 +1,165 @@
+# Unsupported pre-flight checks: service status/enabled state, command output without a stated
+# expected result (sysctl, nginx, sshd, OpenSSL, and log diagnostics), site-specific checks before
+# nginx_sites export, endpoint/listener checks, and secret/content/permission value checks.
+---
+- name: Verify explicitly stated pre-flight outcomes
+  hosts: all
+  gather_facts: false
+  tasks:
+    - name: Check UFW verbose status
+      ansible.builtin.command:
+        argv:
+          - ufw
+          - status
+          - verbose
+      register: item_ufw_verbose
+      changed_when: false
+
+    - name: Check UFW numbered status
+      ansible.builtin.command:
+        argv:
+          - ufw
+          - status
+          - numbered
+      register: item_ufw_numbered
+      changed_when: false
+
+    - name: Verify the default incoming firewall policy is deny
+      ansible.builtin.assert:
+        that:
+          - "'default: deny (incoming)' in item_ufw_verbose.stdout | lower"
+        fail_msg: "UFW does not report the required default incoming deny policy."
+
+    - name: Verify SSH is allowed by the firewall
+      ansible.builtin.assert:
+        that:
+          - item_ufw_numbered.stdout | lower is search('(^|\\n)\\s*\\[?\\d+\\]?\\s+allow.*(22|ssh)')
+        fail_msg: "UFW does not report an SSH allow rule."
+
+    - name: Verify HTTP is allowed by the firewall
+      ansible.builtin.assert:
+        that:
+          - item_ufw_numbered.stdout | lower is search('(^|\\n)\\s*\\[?\\d+\\]?\\s+allow.*80')
+        fail_msg: "UFW does not report an HTTP allow rule."
+
+    - name: Verify HTTPS is allowed by the firewall
+      ansible.builtin.assert:
+        that:
+          - item_ufw_numbered.stdout | lower is search('(^|\\n)\\s*\\[?\\d+\\]?\\s+allow.*443')
+        fail_msg: "UFW does not report an HTTPS allow rule."
+
+    - name: Check SSH configuration
+      ansible.builtin.slurp:
+        src: /etc/ssh/sshd_config
+      register: item_sshd_config
+
+    - name: Verify root SSH login is disabled
+      ansible.builtin.assert:
+        that:
+          - item_sshd_config['content'] | b64decode is search('(?m)^\\s*PermitRootLogin\\s+no\\s*$')
+        fail_msg: "sshd_config does not contain the required PermitRootLogin setting."
+
+    - name: Verify SSH password authentication is disabled
+      ansible.builtin.assert:
+        that:
+          - item_sshd_config['content'] | b64decode is search('(?m)^\\s*PasswordAuthentication\\s+no\\s*$')
+        fail_msg: "sshd_config does not contain the required PasswordAuthentication setting."
+
+    - name: Verify fail2ban configuration exists
+      ansible.builtin.stat:
+        path: /etc/fail2ban/jail.local
+      register: item_fail2ban_config
+
+    - name: Assert fail2ban configuration exists
+      ansible.builtin.assert:
+        that:
+          - item_fail2ban_config['stat']['exists']
+          - item_fail2ban_config['stat']['isreg']
+        fail_msg: "The fail2ban configuration file is missing."
+
+    - name: Verify security sysctl configuration exists
+      ansible.builtin.stat:
+        path: /etc/sysctl.d/99-security.conf
+      register: item_sysctl_config
+
+    - name: Assert security sysctl configuration exists
+      ansible.builtin.assert:
+        that:
+          - item_sysctl_config['stat']['exists']
+          - item_sysctl_config['stat']['isreg']
+        fail_msg: "The security sysctl configuration file is missing."
+
+    - name: Verify Nginx configuration files exist
+      ansible.builtin.stat:
+        path: "{{ item_nginx_config['path'] }}"
+      loop:
+        - path: /etc/nginx/nginx.conf
+        - path: /etc/nginx/conf.d/security.conf
+      loop_control:
+        loop_var: item_nginx_config
+      register: item_nginx_configs
+
+    - name: Assert Nginx configuration files exist
+      ansible.builtin.assert:
+        that:
+          - item_nginx_config_result['stat']['exists']
+          - item_nginx_config_result['stat']['isreg']
+        fail_msg: "An expected Nginx configuration file is missing."
+      loop: "{{ item_nginx_configs['results'] }}"
+      loop_control:
+        loop_var: item_nginx_config_result
+
+    - name: Verify the Nginx secrets directory exists
+      ansible.builtin.stat:
+        path: /etc/nginx/secrets
+      register: item_nginx_secrets_dir
+
+    - name: Assert the Nginx secrets directory exists
+      ansible.builtin.assert:
+        that:
+          - item_nginx_secrets_dir['stat']['exists']
+          - item_nginx_secrets_dir['stat']['isdir']
+        fail_msg: "The Nginx secrets directory is missing."
+
+    - name: Verify the site token file exists without reading its contents
+      ansible.builtin.stat:
+        path: /etc/nginx/secrets/site_token
+      register: item_site_token
+
+    - name: Assert the site token file exists
+      ansible.builtin.assert:
+        that:
+          - item_site_token['stat']['exists']
+          - item_site_token['stat']['isreg']
+        fail_msg: "The Nginx site token file is missing."
+
+    - name: Verify Nginx site directories exist
+      ansible.builtin.stat:
+        path: "{{ item_nginx_sites_dir['path'] }}"
+      loop:
+        - path: /etc/nginx/sites-available
+        - path: /etc/nginx/sites-enabled
+      loop_control:
+        loop_var: item_nginx_sites_dir
+      register: item_nginx_site_dirs
+
+    - name: Assert Nginx site directories exist
+      ansible.builtin.assert:
+        that:
+          - item_nginx_site_dir_result['stat']['exists']
+          - item_nginx_site_dir_result['stat']['isdir']
+        fail_msg: "An expected Nginx site directory is missing."
+      loop: "{{ item_nginx_site_dirs['results'] }}"
+      loop_control:
+        loop_var: item_nginx_site_dir_result
+
+    - name: Verify the default Nginx site is absent
+      ansible.builtin.stat:
+        path: /etc/nginx/sites-enabled/default
+      register: item_default_nginx_site
+
+    - name: Assert the default Nginx site is absent
+      ansible.builtin.assert:
+        that:
+          - not item_default_nginx_site['stat']['exists']
+        fail_msg: "The default Nginx site is still present."

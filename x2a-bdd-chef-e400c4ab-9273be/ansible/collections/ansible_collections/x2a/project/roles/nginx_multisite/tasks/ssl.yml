@@ -1,0 +1,56 @@
+---
+- name: Install SSL packages
+  ansible.builtin.package:
+    name:
+      - openssl
+      - ca-certificates
+    state: present
+
+- name: Create ssl-cert group
+  ansible.builtin.group:
+    name: ssl-cert
+    state: present
+
+- name: Create certificate directory
+  ansible.builtin.file:
+    path: "{{ nginx_multisite_certificate_path }}" # noqa: R114 - path from role defaults, not user input
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+
+- name: Create private key directory
+  ansible.builtin.file:
+    path: "{{ nginx_multisite_private_key_path }}" # noqa: R114 - path from role defaults, not user input
+    state: directory
+    owner: root
+    group: ssl-cert
+    mode: "0710"
+
+- name: Install site certificates # noqa: L039 - required role argument from AAP credential type
+  ansible.builtin.copy:
+    content: "{{ tls_certificate }}"
+    dest: "{{ nginx_multisite_certificate_path }}/{{ item_ssl_site['key'] }}.crt" # noqa: R114 - path from role-defined site names, not user input
+    owner: root
+    group: root
+    mode: "0644"
+    backup: true
+  when: item_ssl_site['value']['ssl_enabled'] | bool
+  loop: "{{ nginx_sites | dict2items }}"
+  loop_control:
+    loop_var: item_ssl_site
+
+- name: Install site private keys # noqa: L039 - required role argument from AAP credential type
+  ansible.builtin.copy:
+    content: "{{ tls_private_key }}"
+    dest: "{{ nginx_multisite_private_key_path }}/{{ item_ssl_site['key'] }}.key" # noqa: R114 - path from role-defined site names, not user input
+    owner: root
+    group: ssl-cert
+    mode: "0640"
+    backup: true
+  when: item_ssl_site['value']['ssl_enabled'] | bool
+  loop: "{{ nginx_sites | dict2items }}"
+  loop_control:
+    loop_var: item_ssl_site
+  notify: Reload nginx
+  no_log: "{{ nginx_multisite_secure_logging }}"
