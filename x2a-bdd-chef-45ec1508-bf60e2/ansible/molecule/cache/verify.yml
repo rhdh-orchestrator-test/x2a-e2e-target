@@ -1,0 +1,84 @@
+---
+# Unsupported pre-flight checks: service status/enablement without stated expected
+# states; Memcached settings, UDP listener, process/log inspection, Redis unit
+# discovery/status/enablement, Redis listener and INFO output, journal output,
+# and authenticated Redis checks because no Ansible password variable was supplied.
+
+- name: Verify cache services
+  hosts: all
+  gather_facts: false
+  tasks:
+    - name: Verify Memcached returns a VERSION response over TCP
+      ansible.builtin.command:
+        argv:
+          - nc
+          - -w
+          - "2"
+          - 127.0.0.1
+          - "11211"
+        stdin: "version\r\nquit\r\n"
+        stdin_add_newline: false
+      register: memcached_version
+      changed_when: false
+
+    - name: Assert Memcached TCP VERSION response
+      ansible.builtin.assert:
+        that:
+          - memcached_version.stdout is search('(?m)^VERSION .+')
+        fail_msg: Memcached did not return the expected VERSION response.
+
+    - name: Check Redis configuration file
+      ansible.builtin.stat:
+        path: /etc/redis/6379.conf
+      register: redis_config_file
+
+    - name: Assert Redis configuration file exists
+      ansible.builtin.assert:
+        that:
+          - redis_config_file.stat.exists
+          - redis_config_file.stat.isreg
+        fail_msg: The Redis configuration file is missing.
+
+    - name: Check Redis PID directory
+      ansible.builtin.stat:
+        path: /run/redis
+      register: redis_pid_directory
+
+    - name: Assert Redis PID directory exists
+      ansible.builtin.assert:
+        that:
+          - redis_pid_directory.stat.exists
+          - redis_pid_directory.stat.isdir
+        fail_msg: The Redis PID directory is missing.
+
+    - name: Check Redis log directory
+      ansible.builtin.stat:
+        path: /var/log/redis
+      register: redis_log_directory
+
+    - name: Assert Redis log directory exists
+      ansible.builtin.assert:
+        that:
+          - redis_log_directory.stat.exists
+          - redis_log_directory.stat.isdir
+        fail_msg: The Redis log directory is missing.
+
+    - name: Read Redis configuration for replication directive checks
+      ansible.builtin.slurp:
+        src: /etc/redis/6379.conf
+      register: redis_config_content
+
+    - name: Assert removed Redis replication directives are absent
+      ansible.builtin.assert:
+        that:
+          - >-
+            ((redis_config_content['content'] | b64decode) |
+            regex_search('(?m)^' ~ item_redis_directive['value'] ~ '(?:\\s|=|$)')) is none
+      loop:
+        - value: replica-serve-stale-data
+        - value: replica-read-only
+        - value: repl-ping-replica-period
+        - value: client-output-buffer-limit
+        - value: replica-priority
+      loop_control:
+        loop_var: item_redis_directive
