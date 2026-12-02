@@ -1,0 +1,48 @@
+---
+- name: Create nginx sites directories # noqa: R114 - loop paths are fixed role-managed nginx directories
+  ansible.builtin.file:
+    path: "{{ item_sites_dir }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+  loop:
+    - /etc/nginx/sites-available
+    - /etc/nginx/sites-enabled
+  loop_control:
+    loop_var: item_sites_dir
+
+- name: Render nginx virtual host configurations
+  ansible.builtin.template:
+    src: site.conf.j2
+    dest: /etc/nginx/sites-available/{{ item_site['value']['id'] }} # noqa: R114 - site id from role-defined sites data
+    mode: "0644"
+    backup: true
+  loop: "{{ nginx_multisite_sites | dict2items }}"
+  loop_control:
+    loop_var: item_site
+  notify: Reload nginx
+  vars:
+    server_name: "{{ item_site['value']['id'] }}"
+    document_root: "{{ item_site['value']['document_root'] }}"
+    ssl_enabled: "{{ item_site['value']['ssl_enabled'] }}"
+    cert_file: "{{ nginx_multisite_ssl_certificate_path }}/{{ item_site['value']['id'] }}.crt"
+    key_file: "{{ nginx_multisite_ssl_private_key_path }}/{{ item_site['value']['id'] }}.key"
+
+- name: Enable nginx virtual host configurations
+  ansible.builtin.file:
+    src: /etc/nginx/sites-available/{{ item_enabled_site['value']['id'] }} # noqa: R114 - site id from role-defined sites data
+    dest: /etc/nginx/sites-enabled/{{ item_enabled_site['value']['id'] }} # noqa: R114 - site id from role-defined sites data
+    state: link
+    owner: root
+    group: root
+  loop: "{{ nginx_multisite_sites | dict2items }}"
+  loop_control:
+    loop_var: item_enabled_site
+  notify: Reload nginx
+
+- name: Remove default nginx virtual host
+  ansible.builtin.file:
+    path: /etc/nginx/sites-enabled/default
+    state: absent
+  notify: Reload nginx

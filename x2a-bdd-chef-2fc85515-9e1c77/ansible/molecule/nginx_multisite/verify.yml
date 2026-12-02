@@ -1,0 +1,238 @@
+---
+# Unsupported pre-flight checks: firewall output, fail2ban-client output, nginx -T,
+# sysctl -p output, listener output, OpenSSL metadata, stat output, and curl output
+# have no stated expected result. The claimed token file is also not checked because
+# the plan says its credential reference requires source verification.
+- name: Verify nginx multisite pre-flight checks
+  hosts: all
+  gather_facts: true
+  tasks:
+    - name: Collect package facts for package verification
+      ansible.builtin.package_facts:
+        manager: auto
+
+    - name: Assert required packages are installed
+      ansible.builtin.assert:
+        that:
+          - item_package in ansible_facts['packages']
+        fail_msg: "A required package is missing."
+      loop:
+        - nginx
+        - fail2ban
+        - ufw
+        - openssl
+        - ca-certificates
+      loop_control:
+        loop_var: item_package
+
+    - name: Collect service facts for service verification
+      ansible.builtin.service_facts:
+
+    - name: Assert nginx is enabled and active
+      ansible.builtin.assert:
+        that:
+          - ansible_facts['services']['nginx.service']['status'] == 'enabled'
+          - ansible_facts['services']['nginx.service']['state'] == 'running'
+        fail_msg: "nginx is not enabled and active."
+
+    - name: Assert fail2ban is enabled and active
+      ansible.builtin.assert:
+        that:
+          - ansible_facts['services']['fail2ban.service']['status'] == 'enabled'
+          - ansible_facts['services']['fail2ban.service']['state'] == 'running'
+        fail_msg: "fail2ban is not enabled and active."
+
+    - name: Assert an SSH service is active
+      ansible.builtin.assert:
+        that:
+          - >-
+            (ansible_facts['services']['sshd.service'] is defined and
+            ansible_facts['services']['sshd.service']['state'] == 'running') or
+            (ansible_facts['services']['ssh.service'] is defined and
+            ansible_facts['services']['ssh.service']['state'] == 'running')
+        fail_msg: "Neither sshd nor ssh is active."
+
+    - name: Run nginx configuration syntax verification
+      ansible.builtin.command:
+        argv:
+          - nginx
+          - -t
+      register: item_nginx_test
+      changed_when: false
+
+    - name: Assert nginx configuration syntax is valid
+      ansible.builtin.assert:
+        that:
+          - item_nginx_test['rc'] == 0
+        fail_msg: "nginx configuration syntax is invalid."
+
+    - name: Check required base files and nginx PID file
+      ansible.builtin.stat:
+        path: "{{ item_required_file }}"
+      loop:
+        - /run/nginx.pid
+        - /etc/nginx/nginx.conf
+        - /etc/nginx/conf.d/security.conf
+        - /etc/fail2ban/jail.local
+        - /etc/sysctl.d/99-security.conf
+      loop_control:
+        loop_var: item_required_file
+      register: item_required_file_stats
+
+    - name: Assert required base files and nginx PID file exist
+      ansible.builtin.assert:
+        that:
+          - item_required_file_stat['stat']['exists']
+          - item_required_file_stat['stat']['isreg']
+        fail_msg: "A required base file or nginx PID file is missing."
+      loop: "{{ item_required_file_stats['results'] }}"
+      loop_control:
+        loop_var: item_required_file_stat
+
+    - name: Check the default nginx site is absent
+      ansible.builtin.stat:
+        path: /etc/nginx/sites-enabled/default
+      register: item_default_site
+
+    - name: Assert the default nginx site is absent
+      ansible.builtin.assert:
+        that:
+          - not item_default_site['stat']['exists']
+        fail_msg: "The default nginx site is present."
+
+    - name: Check SSH hardening directives
+      ansible.builtin.command:
+        argv:
+          - grep
+          - -E
+          - "{{ item_ssh_directive }}"
+          - /etc/ssh/sshd_config
+      loop:
+        - '^PermitRootLogin no$'
+        - '^PasswordAuthentication no$'
+      loop_control:
+        loop_var: item_ssh_directive
+      changed_when: false
+
+    - name: Run sshd configuration syntax verification
+      ansible.builtin.command:
+        argv:
+          - sshd
+          - -t
+      register: item_sshd_test
+      changed_when: false
+
+    - name: Assert sshd configuration syntax is valid
+      ansible.builtin.assert:
+        that:
+          - item_sshd_test['rc'] == 0
+        fail_msg: "The sshd configuration syntax check failed."
+
+    - name: Check migrated site document roots
+      ansible.builtin.stat:
+        path: "{{ item_site['value']['document_root'] }}"  # noqa: R114 - path is from migration inventory
+      loop: "{{ nginx_sites | default({}) | dict2items }}"
+      loop_control:
+        loop_var: item_site
+      register: item_site_root_stats
+
+    - name: Assert migrated site document roots exist
+      ansible.builtin.assert:
+        that:
+          - item_site_root['stat']['exists']
+          - item_site_root['stat']['isdir']
+        fail_msg: "A migrated site's document root is missing."
+      loop: "{{ item_site_root_stats['results'] }}"
+      loop_control:
+        loop_var: item_site_root
+
+    - name: Check migrated site index files
+      ansible.builtin.stat:
+        path: "{{ item_site['value']['document_root'] }}/index.html"  # noqa: R114 - path is from migration inventory
+      loop: "{{ nginx_sites | default({}) | dict2items }}"
+      loop_control:
+        loop_var: item_site
+      register: item_site_index_stats
+
+    - name: Assert migrated site index files exist
+      ansible.builtin.assert:
+        that:
+          - item_site_index['stat']['exists']
+          - item_site_index['stat']['isreg']
+        fail_msg: "A migrated site's index file is missing."
+      loop: "{{ item_site_index_stats['results'] }}"
+      loop_control:
+        loop_var: item_site_index
+
+    - name: Check migrated available site files
+      ansible.builtin.stat:
+        path: "/etc/nginx/sites-available/{{ item_site['key'] }}"  # noqa: R114 - path is from migration inventory
+      loop: "{{ nginx_sites | default({}) | dict2items }}"
+      loop_control:
+        loop_var: item_site
+      register: item_available_site_stats
+
+    - name: Assert migrated available site files exist
+      ansible.builtin.assert:
+        that:
+          - item_available_site['stat']['exists']
+          - item_available_site['stat']['isreg']
+        fail_msg: "A migrated available-site file is missing."
+      loop: "{{ item_available_site_stats['results'] }}"
+      loop_control:
+        loop_var: item_available_site
+
+    - name: Check migrated enabled site links
+      ansible.builtin.stat:
+        path: "/etc/nginx/sites-enabled/{{ item_site['key'] }}"  # noqa: R114 - path is from migration inventory
+        follow: false
+      loop: "{{ nginx_sites | default({}) | dict2items }}"
+      loop_control:
+        loop_var: item_site
+      register: item_enabled_site_stats
+
+    - name: Assert migrated enabled site links exist
+      ansible.builtin.assert:
+        that:
+          - item_enabled_site['stat']['exists']
+          - item_enabled_site['stat']['islnk']
+        fail_msg: "A migrated enabled-site link is missing."
+      loop: "{{ item_enabled_site_stats['results'] }}"
+      loop_control:
+        loop_var: item_enabled_site
+
+    - name: Check SSL certificate files for SSL-enabled sites
+      ansible.builtin.stat:
+        path: "/etc/ssl/certs/{{ item_ssl['key'] }}.crt"  # noqa: R114 - path is from migration inventory
+      loop: "{{ nginx_sites | default({}) | dict2items | selectattr('value.ssl_enabled', 'equalto', true) | list }}"
+      loop_control:
+        loop_var: item_ssl
+      register: item_ssl_certificate_stats
+
+    - name: Assert SSL certificate files exist
+      ansible.builtin.assert:
+        that:
+          - item_ssl_certificate['stat']['exists']
+          - item_ssl_certificate['stat']['isreg']
+        fail_msg: "An SSL certificate file is missing."
+      loop: "{{ item_ssl_certificate_stats['results'] }}"
+      loop_control:
+        loop_var: item_ssl_certificate
+
+    - name: Check SSL private key files for SSL-enabled sites
+      ansible.builtin.stat:
+        path: "/etc/ssl/private/{{ item_ssl['key'] }}.key"  # noqa: R114 - path is from migration inventory
+      loop: "{{ nginx_sites | default({}) | dict2items | selectattr('value.ssl_enabled', 'equalto', true) | list }}"
+      loop_control:
+        loop_var: item_ssl
+      register: item_ssl_key_stats
+
+    - name: Assert SSL private key files exist
+      ansible.builtin.assert:
+        that:
+          - item_ssl_key['stat']['exists']
+          - item_ssl_key['stat']['isreg']
+        fail_msg: "An SSL private key file is missing."
+      loop: "{{ item_ssl_key_stats['results'] }}"
+      loop_control:
+        loop_var: item_ssl_key
