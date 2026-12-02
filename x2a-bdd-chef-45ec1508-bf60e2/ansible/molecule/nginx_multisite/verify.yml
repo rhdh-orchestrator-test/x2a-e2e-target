@@ -1,0 +1,239 @@
+---
+# Unsupported pre-flight checks: exact site names and document roots are unavailable;
+# SSL-site, site configuration, certificate/key, endpoint, and per-site log checks cannot
+# be generated. Diagnostic-only journalctl, tail, and unqualified sysctl/stat checks are omitted.
+- name: Verify nginx multisite pre-flight expectations
+  hosts: all
+  gather_facts: true
+  tasks:
+    - name: Gather installed package facts
+      ansible.builtin.package_facts:
+        manager: auto
+
+    - name: Assert required packages are installed
+      ansible.builtin.assert:
+        that:
+          - item_package in ansible_facts['packages']
+        loop:
+          - nginx
+          - fail2ban
+          - ufw
+          - openssl
+          - ca-certificates
+        loop_control:
+          loop_var: item_package
+        fail_msg: "A required pre-flight package is not installed."
+
+    - name: Gather service facts
+      ansible.builtin.service_facts:
+
+    - name: Assert required services are active
+      ansible.builtin.assert:
+        that:
+          - ansible_facts['services'][item_service]['state'] == 'running'
+        loop:
+          - nginx.service
+          - fail2ban.service
+          - sshd.service
+          - ufw.service
+        loop_control:
+          loop_var: item_service
+        fail_msg: "A required pre-flight service is not running."
+
+    - name: Validate nginx configuration
+      ansible.builtin.command:
+        argv:
+          - nginx
+          - -t
+      register: nginx_config_test
+      changed_when: false
+
+    - name: Assert nginx configuration is valid
+      ansible.builtin.assert:
+        that:
+          - nginx_config_test.rc == 0
+        fail_msg: "The nginx configuration test failed."
+
+    - name: Check HTTP endpoint
+      ansible.builtin.wait_for:
+        host: 127.0.0.1
+        port: 80
+        state: started
+        timeout: 5
+
+    - name: Check nginx PID file
+      ansible.builtin.stat:
+        path: /run/nginx.pid
+      register: nginx_pid_file
+
+    - name: Assert nginx PID file exists
+      ansible.builtin.assert:
+        that:
+          - nginx_pid_file.stat.exists
+          - nginx_pid_file.stat.isreg
+        fail_msg: "The nginx PID file is missing."
+
+    - name: Read nginx main configuration
+      ansible.builtin.slurp:
+        src: /etc/nginx/nginx.conf
+      register: nginx_main_configuration
+
+    - name: Assert nginx includes required configuration directories
+      ansible.builtin.assert:
+        that:
+          - "'conf.d/*.conf' in (nginx_main_configuration.content | b64decode)"
+          - "'sites-enabled/*' in (nginx_main_configuration.content | b64decode)"
+        fail_msg: "The nginx configuration does not include the required directories."
+
+    - name: Check fail2ban overall status
+      ansible.builtin.command:
+        argv:
+          - fail2ban-client
+          - status
+      register: fail2ban_status
+      changed_when: false
+
+    - name: Assert fail2ban overall status succeeds
+      ansible.builtin.assert:
+        that:
+          - fail2ban_status.rc == 0
+        fail_msg: "The fail2ban overall status check failed."
+
+    - name: Check required fail2ban jails
+      ansible.builtin.command:
+        argv:
+          - fail2ban-client
+          - status
+          - "{{ item_jail }}"
+      loop:
+        - sshd
+        - nginx-http-auth
+        - nginx-limit-req
+        - nginx-botsearch
+      loop_control:
+        loop_var: item_jail
+      register: fail2ban_jail_status
+      changed_when: false
+
+    - name: Assert required fail2ban jail checks succeed
+      ansible.builtin.assert:
+        that:
+          - item_jail_status.rc == 0
+        loop: "{{ fail2ban_jail_status['results'] }}"
+        loop_control:
+          loop_var: item_jail_status
+        fail_msg: "A required fail2ban jail status check failed."
+
+    - name: Check UFW status and required rules
+      ansible.builtin.command:
+        argv:
+          - ufw
+          - status
+          - verbose
+      register: ufw_status
+      changed_when: false
+
+    - name: Assert UFW is active with required rules
+      ansible.builtin.assert:
+        that:
+          - "'Status: active' in ufw_status.stdout"
+          - "'22/tcp' in ufw_status.stdout"
+          - "'80/tcp' in ufw_status.stdout"
+          - "'443/tcp' in ufw_status.stdout"
+        fail_msg: "UFW is not active with all required port rules."
+
+    - name: Read SSH daemon configuration
+      ansible.builtin.slurp:
+        src: /etc/ssh/sshd_config
+      register: sshd_configuration
+
+    - name: Assert SSH restrictions are configured
+      ansible.builtin.assert:
+        that:
+          - "sshd_configuration.content | b64decode is regex('(?m)^PermitRootLogin no$')"
+          - "sshd_configuration.content | b64decode is regex('(?m)^PasswordAuthentication no$')"
+        fail_msg: "The required SSH restrictions are missing."
+
+    - name: Validate SSH daemon configuration
+      ansible.builtin.command:
+        argv:
+          - sshd
+          - -t
+      register: sshd_config_test
+      changed_when: false
+
+    - name: Assert SSH daemon configuration is valid
+      ansible.builtin.assert:
+        that:
+          - sshd_config_test.rc == 0
+        fail_msg: "The SSH daemon configuration test failed."
+
+    - name: Check nginx secrets directory
+      ansible.builtin.stat:
+        path: /etc/nginx/secrets
+      register: nginx_secrets_directory
+
+    - name: Check nginx site token file without reading its contents
+      ansible.builtin.stat:
+        path: /etc/nginx/secrets/site_token
+      register: nginx_site_token
+
+    - name: Assert nginx secret paths exist
+      ansible.builtin.assert:
+        that:
+          - nginx_secrets_directory.stat.exists
+          - nginx_secrets_directory.stat.isdir
+          - nginx_site_token.stat.exists
+          - nginx_site_token.stat.isreg
+        fail_msg: "The nginx secret path check failed."
+
+    - name: Check SSL directories
+      ansible.builtin.stat:
+        path: "{{ item_ssl_directory }}"
+      loop:
+        - /etc/ssl/certs
+        - /etc/ssl/private
+      loop_control:
+        loop_var: item_ssl_directory
+      register: ssl_directories
+
+    - name: Assert SSL directories exist
+      ansible.builtin.assert:
+        that:
+          - item_ssl_directory.stat.exists
+          - item_ssl_directory.stat.isdir
+        loop: "{{ ssl_directories['results'] }}"
+        loop_control:
+          loop_var: item_ssl_directory
+        fail_msg: "A required SSL directory is missing."
+
+    - name: Check nginx site directories
+      ansible.builtin.stat:
+        path: "{{ item_site_directory }}"
+      loop:
+        - /etc/nginx/sites-available
+        - /etc/nginx/sites-enabled
+      loop_control:
+        loop_var: item_site_directory
+      register: nginx_site_directories
+
+    - name: Assert nginx site directories exist
+      ansible.builtin.assert:
+        that:
+          - item_site_directory.stat.exists
+          - item_site_directory.stat.isdir
+        loop: "{{ nginx_site_directories['results'] }}"
+        loop_control:
+          loop_var: item_site_directory
+        fail_msg: "A required nginx site directory is missing."
+
+    - name: Check default nginx site is absent
+      ansible.builtin.stat:
+        path: /etc/nginx/sites-enabled/default
+      register: default_nginx_site
+
+    - name: Assert default nginx site is absent
+      ansible.builtin.assert:
+        that:
+          - not default_nginx_site.stat.exists
+        fail_msg: "The default nginx site must be absent."
