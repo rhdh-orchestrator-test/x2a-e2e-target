@@ -1,0 +1,138 @@
+---
+- name: Validate credential variables
+  ansible.builtin.include_tasks: validate_credentials.yml
+
+- name: Load operating system variables
+  ansible.builtin.include_vars:
+    file: ../vars/{{ ansible_facts['os_family'] }}.yml
+  when: ansible_facts['os_family'] is defined
+
+- name: Install application and database packages
+  ansible.builtin.package:
+    name: "{{ fastapi_tutorial_system_packages }}"
+    state: present
+
+- name: Initialize PostgreSQL on RedHat family
+  ansible.builtin.command:
+    cmd: postgresql-setup --initdb
+    creates: /var/lib/pgsql/data/PG_VERSION
+  when: ansible_facts['os_family'] == 'RedHat'
+
+- name: Create application directory
+  ansible.builtin.file:
+    path: "{{ fastapi_tutorial_app_path }}" # noqa: R114 - path is a role default
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+    recurse: true
+
+- name: Synchronize application repository # noqa: R104 - repository URL is a trusted role default and uses HTTPS
+  ansible.builtin.git: # noqa: R106 - repository source is a trusted role default
+    repo: "{{ fastapi_tutorial_repository }}"
+    dest: "{{ fastapi_tutorial_app_path }}" # noqa: R114 - path is a role default
+    version: "{{ fastapi_tutorial_revision }}"
+    update: true
+
+- name: Check for Python virtual environment
+  ansible.builtin.stat:
+    path: "{{ fastapi_tutorial_app_path }}/venv/bin/python" # noqa: R114 - path is a role default
+  register: fastapi_tutorial_venv
+
+- name: Create Python virtual environment # noqa: L039 - variable is registered by the preceding stat task; noqa: no-changed-when - command runs only when the virtual environment is absent
+  ansible.builtin.command: # noqa: R101 - command uses a trusted role default and a role-controlled path
+    argv:
+      - "{{ fastapi_tutorial_python_executable }}"
+      - -m
+      - venv
+      - "{{ fastapi_tutorial_app_path }}/venv"
+  when: not fastapi_tutorial_venv.stat.exists
+
+- name: Install Python dependencies # noqa: R113 - dependency target is the role's application requirements file
+  ansible.builtin.pip:
+    requirements: "{{ fastapi_tutorial_app_path }}/requirements.txt"
+    virtualenv: "{{ fastapi_tutorial_app_path }}/venv"
+    virtualenv_command: "{{ fastapi_tutorial_python_executable }} -m venv"
+
+- name: Enable and start PostgreSQL
+  ansible.builtin.service:
+    name: "{{ fastapi_tutorial_postgresql_service }}"
+    state: started
+    enabled: true
+
+- name: Create PostgreSQL role # noqa: L039 - credential variables are validated by the preceding task and supplied by the role interface
+  ansible.builtin.shell: # noqa: R101 - command arguments are validated role credentials; noqa: risky-shell-pipe - pipeline intentionally tests for an existing role before creating it
+    cmd: >-
+      psql -d postgres -tAc "SELECT 1 FROM pg_roles WHERE rolname = '{{ database_user }}'" |
+      grep -q 1 || psql -d postgres -c "CREATE USER {{ database_user }} WITH PASSWORD '{{ database_password }}';"
+  changed_when: true
+  become: true # noqa: R108 - PostgreSQL role creation must run as the postgres system user
+  become_user: postgres
+  no_log: "{{ fastapi_tutorial_secure_logging }}"
+
+- name: Create PostgreSQL database # noqa: L039 - credential variables are validated by the preceding task and supplied by the role interface
+  ansible.builtin.shell: # noqa: R101 - command arguments are validated role credentials; noqa: risky-shell-pipe - pipeline intentionally tests for an existing database before creating it
+    cmd: >-
+      psql -d postgres -tAc "SELECT 1 FROM pg_database WHERE datname = '{{ database_name }}'" |
+      grep -q 1 || psql -d postgres -c "CREATE DATABASE {{ database_name }} OWNER {{ database_user }};"
+  changed_when: true
+  become: true # noqa: R108 - database creation must run as the postgres system user
+  become_user: postgres
+  no_log: "{{ fastapi_tutorial_secure_logging }}"
+
+- name: Grant PostgreSQL database privileges # noqa: L039 - credential variables are validated by the preceding task and supplied by the role interface
+  ansible.builtin.command: # noqa: R101 - command arguments are validated role credentials
+    argv:
+      - psql
+      - -d
+      - postgres
+      - -c
+      - GRANT ALL PRIVILEGES ON DATABASE {{ database_name }} TO {{ database_user }};
+  changed_when: false
+  become: true # noqa: R108 - privilege management must run as the postgres system user
+  become_user: postgres
+  no_log: "{{ fastapi_tutorial_secure_logging }}"
+
+- name: Write application environment file # noqa: L039 - credential variables are validated by the preceding task and supplied by the role interface
+  ansible.builtin.copy:
+    content: |
+      PROJECT_NAME="FastAPI Tutorial"
+      API_VERSION=1.0.0
+      DATABASE_URL=postgresql://{{ database_user }}:{{ database_password }}@{{ database_host }}:{{ database_port }}/{{ database_name }}
+    dest: "{{ fastapi_tutorial_app_path }}/.env" # noqa: R114 - path is a role default
+    owner: root
+    group: root
+    mode: "0644"
+    backup: true
+  no_log: "{{ fastapi_tutorial_secure_logging }}"
+
+- name: Write systemd service unit
+  ansible.builtin.copy:
+    content: |
+      [Unit]
+      Description=FastAPI Tutorial Service
+      After=network.target {{ fastapi_tutorial_postgresql_service }}.service
+      [Service]
+      Type=simple
+      User=root
+      WorkingDirectory={{ fastapi_tutorial_app_path }}
+      Environment="PATH={{ fastapi_tutorial_app_path }}/venv/bin"
+      ExecStart={{ fastapi_tutorial_app_path }}/venv/bin/uvicorn app.main:app --host 0.0.0.0 --port {{ fastapi_tutorial_service_port }}
+      Restart=always
+      [Install]
+      WantedBy=multi-user.target
+    dest: /etc/systemd/system/fastapi-tutorial.service
+    owner: root
+    group: root
+    mode: "0644"
+    backup: true
+  notify: Reload systemd
+
+- name: Apply systemd unit changes before starting FastAPI tutorial
+  ansible.builtin.meta: flush_handlers
+
+- name: Enable and start FastAPI tutorial
+  ansible.builtin.service:
+    name: fastapi-tutorial
+    state: started
+    enabled: true

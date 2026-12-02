@@ -1,0 +1,140 @@
+---
+# Unsupported pre-flight checks: version output, stat ownership/mode output, .env content,
+# systemctl status/cat/show/is-enabled output, process listing, curl response, journal output,
+# and the RHEL/Debian-specific PostgreSQL data-path check have no stated expected outcome
+# suitable for a safe assertion here. The daemon-reload and restart commands are omitted
+# because verification must not change application state.
+- name: Verify fastapi-tutorial deployment
+  hosts: all
+  gather_facts: false
+  tasks:
+    - name: Verify application directory exists
+      ansible.builtin.stat:
+        path: /opt/fastapi-tutorial
+      register: fastapi_app_directory
+
+    - name: Assert application directory exists
+      ansible.builtin.assert:
+        that:
+          - fastapi_app_directory.stat.exists
+          - fastapi_app_directory.stat.isdir
+        fail_msg: The FastAPI application directory is missing.
+
+    - name: Verify application requirements file exists
+      ansible.builtin.stat:
+        path: /opt/fastapi-tutorial/requirements.txt
+      register: fastapi_requirements
+
+    - name: Assert application requirements file exists
+      ansible.builtin.assert:
+        that:
+          - fastapi_requirements.stat.exists
+          - fastapi_requirements.stat.isreg
+        fail_msg: The FastAPI requirements file is missing.
+
+    - name: Verify virtualenv executables
+      ansible.builtin.stat:
+        path: "{{ item_fastapi_executable }}"
+      loop:
+        - /opt/fastapi-tutorial/venv/bin/python
+        - /opt/fastapi-tutorial/venv/bin/pip
+        - /opt/fastapi-tutorial/venv/bin/uvicorn
+      loop_control:
+        loop_var: item_fastapi_executable
+      register: fastapi_executables
+
+    - name: Assert virtualenv executables are executable
+      ansible.builtin.assert:
+        that:
+          - item_fastapi_executable_result['stat']['exists']
+          - item_fastapi_executable_result['stat']['executable']
+        fail_msg: A required FastAPI virtualenv executable is missing or not executable.
+      loop: "{{ fastapi_executables.results }}"
+      loop_control:
+        loop_var: item_fastapi_executable_result
+
+    - name: Verify FastAPI service state
+      ansible.builtin.service_facts:
+
+    - name: Assert FastAPI service is active
+      ansible.builtin.assert:
+        that:
+          - "'fastapi-tutorial.service' in ansible_facts.services"
+          - ansible_facts.services['fastapi-tutorial.service']['state'] == 'running'
+        fail_msg: The fastapi-tutorial service is not active.
+
+    - name: Verify FastAPI listens on 0.0.0.0:8000
+      ansible.builtin.command:
+        argv:
+          - ss
+          - -tlnp
+      changed_when: false
+      register: fastapi_listeners
+
+    - name: Assert FastAPI listens on 0.0.0.0:8000
+      ansible.builtin.assert:
+        that:
+          - fastapi_listeners.rc == 0
+          - fastapi_listeners.stdout is search('0\\.0\\.0\\.0:8000')
+        fail_msg: FastAPI is not listening on 0.0.0.0:8000.
+
+    - name: Verify PostgreSQL role exists
+      become: true
+      become_user: postgres
+      ansible.builtin.command:
+        argv:
+          - psql
+          - -tAc
+          - SELECT rolname FROM pg_roles WHERE rolname='fastapi';
+      changed_when: false
+      register: fastapi_role
+
+    - name: Assert PostgreSQL role is fastapi
+      ansible.builtin.assert:
+        that:
+          - fastapi_role.rc == 0
+          - fastapi_role.stdout | trim == 'fastapi'
+        fail_msg: The expected PostgreSQL role does not exist.
+
+    - name: Verify PostgreSQL database and owner
+      become: true
+      become_user: postgres
+      ansible.builtin.command:
+        argv:
+          - psql
+          - -tAc
+          - SELECT datname, pg_catalog.pg_get_userbyid(datdba) FROM pg_database WHERE datname='fastapi_db';
+      changed_when: false
+      register: fastapi_database
+
+    - name: Assert PostgreSQL database is owned by fastapi
+      ansible.builtin.assert:
+        that:
+          - fastapi_database.rc == 0
+          - fastapi_database.stdout | trim == 'fastapi_db|fastapi'
+        fail_msg: The expected PostgreSQL database or owner is incorrect.
+
+    - name: Verify PostgreSQL database CONNECT privilege
+      become: true
+      become_user: postgres
+      ansible.builtin.command:
+        argv:
+          - psql
+          - -tAc
+          - SELECT has_database_privilege('fastapi', 'fastapi_db', 'CONNECT');
+      changed_when: false
+      register: fastapi_database_privilege
+
+    - name: Assert fastapi has PostgreSQL database CONNECT privilege
+      ansible.builtin.assert:
+        that:
+          - fastapi_database_privilege.rc == 0
+          - fastapi_database_privilege.stdout | trim == 't'
+        fail_msg: The fastapi PostgreSQL role lacks CONNECT privilege on fastapi_db.
+
+    - name: Verify PostgreSQL listens on localhost port 5432
+      ansible.builtin.wait_for:
+        host: 127.0.0.1
+        port: 5432
+        state: started
+        timeout: 5
