@@ -1,0 +1,32 @@
+---
+- name: Validate credential variables
+  ansible.builtin.include_tasks: validate_credentials.yml
+
+- name: Configure Redis standalone service
+  ansible.builtin.include_role:
+    name: eloy.redis.redis
+  no_log: "{{ cache_secure_logging }}" # noqa: L038 - role is supplied by the declared eloy.redis collection dependency
+  vars:
+    redis_version: "7.2"
+    redis_install_method: package
+    redis_port: "{{ redis_port }}"
+    redis_requirepass: "{{ redis_password }}"
+    redis_cluster_enabled: false
+    redis_sentinel_enabled: false
+    redis_replication_enabled: false
+    redis_aof_enabled: false
+    redis_rdb_enabled: true
+    redis_pid_dir: "{{ redis_pid_directory }}"
+    redis_log_dir: "{{ redis_log_directory }}"
+
+- name: Ensure Redis log directory exists
+  ansible.builtin.file:
+    path: "{{ redis_log_directory }}" # noqa: R114 - path is a role default, not user input
+    state: directory
+    owner: redis
+    group: redis
+    mode: "0755"
+    recurse: true
+
+- name: Include Memcached configuration tasks
+  ansible.builtin.include_tasks: memcached.yml

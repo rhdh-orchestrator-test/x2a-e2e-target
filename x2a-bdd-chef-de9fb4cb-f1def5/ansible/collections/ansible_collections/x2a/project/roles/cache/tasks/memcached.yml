@@ -1,0 +1,42 @@
+---
+- name: Ensure Memcached user exists
+  ansible.builtin.user:
+    name: "{{ memcached_user }}"
+    system: true
+    create_home: false
+    shell: /usr/sbin/nologin
+    state: present
+
+- name: Install Memcached package
+  ansible.builtin.package:
+    name: "{{ memcached_package_name }}"
+    state: present
+
+- name: Ensure Memcached sysconfig directory exists
+  ansible.builtin.file:
+    path: /etc/sysconfig
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+
+- name: Configure Memcached service arguments
+  ansible.builtin.copy:
+    dest: /etc/sysconfig/memcached
+    content: |
+      PORT="{{ memcached_port }}"
+      USER="{{ memcached_user }}"
+      MAXCONN="{{ memcached_maxconn }}"
+      CACHESIZE="{{ memcached_memory }}"
+      OPTIONS="-U {{ memcached_udp_port }} -l {{ memcached_listen }} -I {{ memcached_max_object_size }} -t {{ memcached_threads }}"
+    owner: root
+    group: root
+    mode: "0644"
+    backup: true
+  notify: Restart Memcached
+
+- name: Ensure Memcached service is started and enabled
+  ansible.builtin.service:
+    name: "{{ memcached_service_name }}"
+    state: started
+    enabled: true
