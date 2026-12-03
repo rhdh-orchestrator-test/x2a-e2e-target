@@ -1,0 +1,94 @@
+---
+# Unsupported pre-flight checks: package mappings, platform output, service-unit checks,
+# Memcached statistics/configuration (the unit and config path are unspecified),
+# authenticated Redis validation without a supplied secret variable, and journal/change
+# notification behavior cannot be safely translated with the information provided.
+- name: Verify cache services and Redis configuration
+  hosts: all
+  gather_facts: false
+  tasks:
+    - name: Verify Memcached TCP port 11211 is reachable
+      ansible.builtin.wait_for:
+        host: 127.0.0.1
+        port: 11211
+        state: started
+        timeout: 5
+
+    - name: Verify Memcached UDP port 11211 is configured
+      ansible.builtin.command:
+        argv:
+          - ss
+          - -lunp
+      register: item_memcached_udp
+      changed_when: false
+
+    - name: Assert Memcached UDP port 11211 is listening
+      ansible.builtin.assert:
+        that:
+          - "'11211' in item_memcached_udp['stdout']"
+        fail_msg: Memcached UDP port 11211 is not listening.
+
+    - name: Verify Redis TCP port 6379 is reachable
+      ansible.builtin.wait_for:
+        host: 127.0.0.1
+        port: 6379
+        state: started
+        timeout: 5
+
+    - name: Check Redis PID directory
+      ansible.builtin.stat:
+        path: /run/redis
+      register: item_redis_pid_directory
+
+    - name: Assert Redis PID directory exists
+      ansible.builtin.assert:
+        that:
+          - item_redis_pid_directory['stat']['exists']
+          - item_redis_pid_directory['stat']['isdir']
+        fail_msg: Redis PID directory /run/redis is missing.
+
+    - name: Check Redis configuration file
+      ansible.builtin.stat:
+        path: /etc/redis/6379.conf
+      register: item_redis_config
+
+    - name: Assert Redis configuration file exists
+      ansible.builtin.assert:
+        that:
+          - item_redis_config['stat']['exists']
+          - item_redis_config['stat']['isreg']
+        fail_msg: Redis configuration /etc/redis/6379.conf is missing.
+
+    - name: Read Redis configuration
+      ansible.builtin.slurp:
+        src: /etc/redis/6379.conf
+      register: item_redis_config_content
+
+    - name: Assert Redis port, authentication, and PID settings
+      ansible.builtin.assert:
+        that:
+          - item_redis_config_content['content'] | b64decode is regex('(?m)^port\\s+6379(?:\\s|$)')
+          - item_redis_config_content['content'] | b64decode is regex('(?m)^requirepass(?:\\s|$)')
+          - item_redis_config_content['content'] | b64decode is regex('(?m)^pidfile\\s+/run/redis(?:/|\\s|$)')
+        fail_msg: Redis configuration does not contain the required port, authentication, or PID settings.
+
+    - name: Assert unwanted Redis replication directives are absent
+      ansible.builtin.assert:
+        that:
+          - item_redis_config_content['content'] | b64decode is not regex('(?m)^(replica-serve-stale-data|replica-read-only|repl-ping-replica-period|client-output-buffer-limit|replica-priority)')
+        fail_msg: An unwanted Redis replication directive remains in the configuration.
+
+    - name: Check Redis log directory
+      ansible.builtin.stat:
+        path: /var/log/redis
+      register: item_redis_log_directory
+
+    - name: Assert Redis log directory ownership and mode
+      ansible.builtin.assert:
+        that:
+          - item_redis_log_directory['stat']['exists']
+          - item_redis_log_directory['stat']['isdir']
+          - item_redis_log_directory['stat']['pw_name'] == 'redis'
+          - item_redis_log_directory['stat']['gr_name'] == 'redis'
+          - item_redis_log_directory['stat']['mode'] == '0755'
+        fail_msg: Redis log directory does not have the required ownership or mode.
