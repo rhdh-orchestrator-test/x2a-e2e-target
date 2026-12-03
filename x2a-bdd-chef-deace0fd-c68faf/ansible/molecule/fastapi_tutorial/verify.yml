@@ -1,0 +1,241 @@
+---
+# Unsupported pre-flight checks: ownership/mode output, service and application logs,
+# PostgreSQL role/database listing and password-authenticated queries, listening-process
+# diagnostics (ss/lsof/ps), and unqualified diagnostic output have no stated expected
+# outcome or would require exposing a credential.
+- name: Verify FastAPI tutorial deployment
+  hosts: all
+  gather_facts: true
+  tasks:
+    - name: Gather installed packages for the platform package check
+      ansible.builtin.package_facts:
+        manager: auto
+
+    - name: Verify required Fedora or RHEL packages are installed
+      ansible.builtin.assert:
+        that:
+          - ansible_facts['packages'][item_redhat_pkg] is defined
+        fail_msg: "A required Fedora or RHEL package is not installed."
+      loop:
+        - python3
+        - python3-pip
+        - git
+        - postgresql-server
+        - postgresql-contrib
+        - libpq-devel
+      loop_control:
+        loop_var: item_redhat_pkg
+      when: ansible_facts['os_family'] == 'RedHat'
+
+    - name: Verify required Debian-family packages are installed
+      ansible.builtin.assert:
+        that:
+          - ansible_facts['packages'][item_debian_pkg] is defined
+        fail_msg: "A required Debian-family package is not installed."
+      loop:
+        - python3
+        - python3-pip
+        - python3-venv
+        - git
+        - postgresql
+        - postgresql-contrib
+        - libpq-dev
+      loop_control:
+        loop_var: item_debian_pkg
+      when: ansible_facts['os_family'] == 'Debian'
+
+    - name: Check the Fedora or RHEL PostgreSQL data directory marker
+      ansible.builtin.stat:
+        path: /var/lib/pgsql/data/PG_VERSION
+      register: pg_version_file
+      when: ansible_facts['os_family'] == 'RedHat'
+
+    - name: Verify the Fedora or RHEL PostgreSQL data directory marker exists
+      ansible.builtin.assert:
+        that:
+          - pg_version_file['stat']['exists']
+          - pg_version_file['stat']['isreg']
+        fail_msg: "The PostgreSQL data directory marker is missing."
+      when: ansible_facts['os_family'] == 'RedHat'
+
+    - name: Check the FastAPI application directory
+      ansible.builtin.stat:
+        path: /opt/fastapi-tutorial
+      register: fastapi_app_directory
+
+    - name: Verify the FastAPI application directory exists
+      ansible.builtin.assert:
+        that:
+          - fastapi_app_directory['stat']['exists']
+          - fastapi_app_directory['stat']['isdir']
+        fail_msg: "The FastAPI application directory is missing."
+
+    - name: Check the checked-out FastAPI revision
+      ansible.builtin.command:
+        argv:
+          - git
+          - -C
+          - /opt/fastapi-tutorial
+          - rev-parse
+          - --abbrev-ref
+          - HEAD
+        chdir: /opt/fastapi-tutorial
+      register: fastapi_revision_check
+      changed_when: false
+
+    - name: Verify the FastAPI repository is on the main branch
+      ansible.builtin.assert:
+        that:
+          - fastapi_revision_check['rc'] == 0
+          - fastapi_revision_check['stdout'] | trim == 'main'
+        fail_msg: "The FastAPI repository is not checked out on the main branch."
+
+    - name: Check the FastAPI requirements file
+      ansible.builtin.stat:
+        path: /opt/fastapi-tutorial/requirements.txt
+      register: fastapi_requirements_file
+
+    - name: Verify the FastAPI requirements file exists
+      ansible.builtin.assert:
+        that:
+          - fastapi_requirements_file['stat']['exists']
+          - fastapi_requirements_file['stat']['isreg']
+        fail_msg: "The FastAPI requirements file is missing."
+
+    - name: Check the FastAPI virtual environment executables
+      ansible.builtin.stat:
+        path: "{{ item_fastapi_executable }}"
+      register: fastapi_executables
+      loop:
+        - /opt/fastapi-tutorial/venv/bin/python
+        - /opt/fastapi-tutorial/venv/bin/pip
+        - /opt/fastapi-tutorial/venv/bin/uvicorn
+      loop_control:
+        loop_var: item_fastapi_executable
+
+    - name: Verify the FastAPI virtual environment executables are executable
+      ansible.builtin.assert:
+        that:
+          - item_fastapi_executable_result['stat']['exists']
+          - item_fastapi_executable_result['stat']['isreg']
+          - item_fastapi_executable_result['stat']['executable']
+        fail_msg: "A required FastAPI virtual environment executable is missing."
+      loop: "{{ fastapi_executables['results'] }}"
+      loop_control:
+        loop_var: item_fastapi_executable_result
+
+    - name: Check the FastAPI Python dependency set
+      ansible.builtin.command:
+        argv:
+          - /opt/fastapi-tutorial/venv/bin/pip
+          - check
+      register: fastapi_pip_check
+      changed_when: false
+
+    - name: Verify the FastAPI Python dependency set is consistent
+      ansible.builtin.assert:
+        that:
+          - fastapi_pip_check['rc'] == 0
+        fail_msg: "The FastAPI Python dependency check failed."
+
+    - name: Check the FastAPI Python interpreter
+      ansible.builtin.command:
+        argv:
+          - /opt/fastapi-tutorial/venv/bin/python
+          - --version
+      register: fastapi_python_version
+      changed_when: false
+
+    - name: Verify the FastAPI Python interpreter runs
+      ansible.builtin.assert:
+        that:
+          - fastapi_python_version['rc'] == 0
+        fail_msg: "The FastAPI Python interpreter could not be executed."
+
+    - name: Read the FastAPI environment file
+      ansible.builtin.slurp:
+        src: /opt/fastapi-tutorial/.env
+      register: fastapi_environment_file
+
+    - name: Verify the FastAPI environment file and required entries
+      ansible.builtin.assert:
+        that:
+          - fastapi_environment_file['content'] | b64decode is regex('(?m)^PROJECT_NAME=')
+          - fastapi_environment_file['content'] | b64decode is regex('(?m)^API_VERSION=')
+          - fastapi_environment_file['content'] | b64decode is regex('(?m)^DATABASE_URL=')
+        fail_msg: "The FastAPI environment file or a required entry is missing."
+
+    - name: Gather service facts for PostgreSQL and FastAPI services
+      ansible.builtin.service_facts:
+
+    - name: Verify PostgreSQL is enabled and active
+      ansible.builtin.assert:
+        that:
+          - ansible_facts['services']['postgresql.service']['status'] == 'enabled'
+          - ansible_facts['services']['postgresql.service']['state'] == 'running'
+        fail_msg: "The PostgreSQL service is not enabled and active."
+
+    - name: Check the FastAPI systemd unit file
+      ansible.builtin.stat:
+        path: /etc/systemd/system/fastapi-tutorial.service
+      register: fastapi_unit_file
+
+    - name: Verify the FastAPI systemd unit file exists
+      ansible.builtin.assert:
+        that:
+          - fastapi_unit_file['stat']['exists']
+          - fastapi_unit_file['stat']['isreg']
+        fail_msg: "The FastAPI systemd unit file is missing."
+
+    - name: Verify the FastAPI systemd unit is syntactically valid
+      ansible.builtin.command:
+        argv:
+          - systemd-analyze
+          - verify
+          - /etc/systemd/system/fastapi-tutorial.service
+      register: fastapi_unit_verify
+      changed_when: false
+
+    - name: Assert the FastAPI systemd unit passes systemd verification
+      ansible.builtin.assert:
+        that:
+          - fastapi_unit_verify['rc'] == 0
+        fail_msg: "The FastAPI systemd unit failed systemd verification."
+
+    - name: Read the FastAPI systemd unit
+      ansible.builtin.slurp:
+        src: /etc/systemd/system/fastapi-tutorial.service
+      register: fastapi_unit_content
+
+    - name: Verify the requested FastAPI systemd unit fields are present
+      ansible.builtin.assert:
+        that:
+          - fastapi_unit_content['content'] | b64decode is regex('(?m)^After=')
+          - fastapi_unit_content['content'] | b64decode is regex('(?m)^User=')
+          - fastapi_unit_content['content'] | b64decode is regex('(?m)^WorkingDirectory=')
+          - fastapi_unit_content['content'] | b64decode is regex('(?m)^Environment=')
+          - fastapi_unit_content['content'] | b64decode is regex('(?m)^ExecStart=')
+          - fastapi_unit_content['content'] | b64decode is regex('(?m)^Restart=')
+          - fastapi_unit_content['content'] | b64decode is regex('(?m)^WantedBy=')
+        fail_msg: "A requested FastAPI systemd unit field is missing."
+
+    - name: Verify the FastAPI service is enabled and active
+      ansible.builtin.assert:
+        that:
+          - ansible_facts['services']['fastapi-tutorial.service']['status'] == 'enabled'
+          - ansible_facts['services']['fastapi-tutorial.service']['state'] == 'running'
+        fail_msg: "The FastAPI service is not enabled and active."
+
+    - name: Check the FastAPI HTTP endpoint
+      ansible.builtin.uri:
+        url: http://127.0.0.1:8000/
+        method: GET
+        return_content: false
+        status_code: 200
+      register: fastapi_endpoint_check
+
+    - name: Verify the FastAPI HTTP endpoint responded successfully
+      ansible.builtin.assert:
+        that:
+          - fastapi_endpoint_check['status'] == 200
+        fail_msg: "The FastAPI HTTP endpoint did not respond successfully."
