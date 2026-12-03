@@ -1,0 +1,160 @@
+# Unsupported pre-flight checks: /run/redis has no stated expected result; Redis authenticated checks
+# require an externally supplied secret; Redis INFO output requires secret access; process and journal
+# reviews have no stated expected outcome. The Redis unit name is distribution-dependent; this file uses
+# redis.service, matching the explicit pre-flight command, and must be adjusted if target verification
+# identifies a different unit.
+---
+- name: Verify cache services
+  hosts: all
+  gather_facts: false
+  tasks:
+    - name: Verify Redis log directory metadata
+      ansible.builtin.stat:
+        path: /var/log/redis
+      register: redis_log_directory
+
+    - name: Assert Redis log directory has the expected metadata
+      ansible.builtin.assert:
+        that:
+          - redis_log_directory.stat.exists
+          - redis_log_directory.stat.isdir
+          - redis_log_directory.stat.mode == '0755'
+          - redis_log_directory.stat.pw_name == 'redis'
+          - redis_log_directory.stat.gr_name == 'redis'
+        fail_msg: Redis log directory metadata does not match the pre-flight expectation.
+
+    - name: Verify Redis configuration exists
+      ansible.builtin.stat:
+        path: /etc/redis/6379.conf
+      register: redis_configuration
+
+    - name: Assert Redis configuration exists
+      ansible.builtin.assert:
+        that:
+          - redis_configuration.stat.exists
+          - redis_configuration.stat.isreg
+        fail_msg: Redis configuration file is missing.
+
+    - name: Read Redis configuration
+      ansible.builtin.slurp:
+        src: /etc/redis/6379.conf
+      register: redis_configuration_content
+
+    - name: Assert removed Redis directives are absent
+      ansible.builtin.assert:
+        that:
+          - >-
+            (redis_configuration_content.content | b64decode) is not
+            regex_search('(?m)^(replica-serve-stale-data|replica-read-only|repl-ping-replica-period|client-output-buffer-limit|replica-priority)')
+        fail_msg: A removed Redis directive is present in the Redis configuration.
+
+    - name: Gather service facts
+      ansible.builtin.service_facts:
+
+    - name: Assert Redis is enabled and active
+      ansible.builtin.assert:
+        that:
+          - "'redis.service' in ansible_facts.services"
+          - ansible_facts.services['redis.service']['status'] == 'enabled'
+          - ansible_facts.services['redis.service']['state'] == 'running'
+        fail_msg: Redis is not enabled and active.
+
+    - name: Verify Redis is listening on TCP port 6379
+      ansible.builtin.wait_for:
+        host: 127.0.0.1
+        port: 6379
+        state: started
+        timeout: 5
+
+    - name: Check unauthenticated Redis access
+      ansible.builtin.command:
+        argv:
+          - redis-cli
+          - -p
+          - '6379'
+          - PING
+      register: unauthenticated_redis_ping
+      changed_when: false
+      failed_when: false
+
+    - name: Assert unauthenticated Redis access is rejected
+      ansible.builtin.assert:
+        that:
+          - unauthenticated_redis_ping.stdout is regex('(?i)(noauth|authentication required|auth required)')
+        fail_msg: Unauthenticated Redis access was not rejected.
+
+    - name: Assert Memcached is enabled and active
+      ansible.builtin.assert:
+        that:
+          - "'memcached.service' in ansible_facts.services"
+          - ansible_facts.services['memcached.service']['status'] == 'enabled'
+          - ansible_facts.services['memcached.service']['state'] == 'running'
+        fail_msg: Memcached is not enabled and active.
+
+    - name: Verify Memcached is listening on TCP port 11211
+      ansible.builtin.wait_for:
+        host: 127.0.0.1
+        port: 11211
+        state: started
+        timeout: 5
+
+    - name: Verify Memcached is listening on UDP port 11211
+      ansible.builtin.command:
+        argv:
+          - ss
+          - -ulnp
+      register: memcached_udp_listeners
+      changed_when: false
+
+    - name: Assert Memcached UDP port 11211 is listening
+      ansible.builtin.assert:
+        that:
+          - memcached_udp_listeners.stdout is regex('(?m)[:.]11211\\s')
+        fail_msg: Memcached is not listening on UDP port 11211.
+
+    - name: Check Memcached TCP protocol
+      ansible.builtin.command:
+        argv:
+          - sh
+          - -c
+          - printf 'version\\r\\nquit\\r\\n' | nc -w 2 127.0.0.1 11211
+      register: memcached_version
+      changed_when: false
+
+    - name: Assert Memcached returns a VERSION response
+      ansible.builtin.assert:
+        that:
+          - memcached_version.stdout is regex('(?m)^VERSION\\s')
+        fail_msg: Memcached did not return a VERSION response.
+
+    - name: Check Memcached statistics
+      ansible.builtin.command:
+        argv:
+          - sh
+          - -c
+          - printf 'stats\\r\\nquit\\r\\n' | nc -w 2 127.0.0.1 11211
+      register: memcached_statistics
+      changed_when: false
+
+    - name: Assert Memcached returns statistics and END
+      ansible.builtin.assert:
+        that:
+          - memcached_statistics.stdout is regex('(?m)^STAT\\s')
+          - memcached_statistics.stdout is regex('(?m)^END\\s*$')
+        fail_msg: Memcached did not return statistics followed by END.
+
+    - name: Check exposed Memcached settings
+      ansible.builtin.command:
+        argv:
+          - sh
+          - -c
+          - printf 'stats settings\\r\\nquit\\r\\n' | nc -w 2 127.0.0.1 11211
+      register: memcached_settings
+      changed_when: false
+
+    - name: Assert Memcached exposes expected connection and memory settings
+      ansible.builtin.assert:
+        that:
+          - memcached_settings.stdout is regex('(?m)^STAT\\s+maxconns\\s+1024\\s*$')
+          - memcached_settings.stdout is regex('(?m)^STAT\\s+maxbytes\\s+67108864\\s*$')
+        fail_msg: Memcached settings do not match the pre-flight expectation.
