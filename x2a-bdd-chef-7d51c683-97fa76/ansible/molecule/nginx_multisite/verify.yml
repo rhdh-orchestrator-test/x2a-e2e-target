@@ -1,0 +1,54 @@
+---
+# Unsupported pre-flight checks: service-status output, package listings, nginx -t/-T and
+# configuration-file output, UFW status, Fail2ban output, SSH/sysctl diagnostics, network
+# listener output, and site/SSL checks because no explicit expected result or site values
+# were supplied. The command-only log-tail and certificate-detail checks are likewise
+# diagnostic-only and are not assertions.
+- name: Verify explicit pre-flight expectations
+  hosts: all
+  gather_facts: false
+  tasks:
+    - name: Verify nginx sites-available directory exists
+      ansible.builtin.stat:
+        path: /etc/nginx/sites-available
+      register: nginx_sites_available
+
+    - name: Assert nginx sites-available directory exists
+      ansible.builtin.assert:
+        that:
+          - nginx_sites_available.stat.exists
+          - nginx_sites_available.stat.isdir
+
+    - name: Verify nginx sites-enabled directory exists
+      ansible.builtin.stat:
+        path: /etc/nginx/sites-enabled
+      register: nginx_sites_enabled
+
+    - name: Assert nginx sites-enabled directory exists
+      ansible.builtin.assert:
+        that:
+          - nginx_sites_enabled.stat.exists
+          - nginx_sites_enabled.stat.isdir
+
+    - name: Verify nginx default site is absent
+      ansible.builtin.stat:
+        path: /etc/nginx/sites-enabled/default
+      register: nginx_default_site
+
+    - name: Assert nginx default site is absent
+      ansible.builtin.assert:
+        that:
+          - not nginx_default_site.stat.exists
+
+    - name: Verify nginx site token permissions and ownership
+      ansible.builtin.stat:
+        path: /etc/nginx/secrets/site_token
+      register: nginx_site_token
+
+    - name: Assert nginx site token has the required permissions and ownership
+      ansible.builtin.assert:
+        that:
+          - nginx_site_token.stat.exists
+          - nginx_site_token.stat.pw_name == 'root'
+          - nginx_site_token.stat.gr_name == 'root'
+          - nginx_site_token.stat.mode == '0600'
