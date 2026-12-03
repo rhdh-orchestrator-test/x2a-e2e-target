@@ -1,0 +1,45 @@
+---
+argument_specs:
+  main:
+    short_description: Configure nginx with multiple SSL-enabled sites and security hardening
+    description:
+      - Installs and configures nginx, fail2ban, UFW, SSH hardening, and site certificates.
+    options:
+      nginx_sites:
+        type: dict
+        required: false
+        default: {}
+        description: Mapping of site names to document roots and SSL settings.
+      nginx_multisite_fail2ban_enabled:
+        type: bool
+        required: false
+        default: true
+        description: Whether fail2ban protection is enabled.
+      nginx_multisite_ufw_enabled:
+        type: bool
+        required: false
+        default: true
+        description: Whether UFW firewall configuration is enabled.
+      nginx_multisite_disable_root_ssh:
+        type: bool
+        required: false
+        default: true
+        description: Whether root SSH login is disabled.
+      nginx_multisite_password_auth:
+        type: bool
+        required: false
+        default: false
+        description: Whether SSH password authentication is permitted.
+      nginx_multisite_secure_logging:
+        type: bool
+        required: false
+        default: true
+        description: Hide sensitive site token task output when true.
+      site_token:
+        type: str
+        required: true
+        description: Site token injected by an AAP credential type.
+      private_key:
+        type: str
+        required: true
+        description: Private key credential injected by an AAP credential type.

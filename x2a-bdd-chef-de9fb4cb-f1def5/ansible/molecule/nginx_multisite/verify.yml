@@ -1,0 +1,218 @@
+# Unsupported pre-flight checks: exact UFW policy output, SSH hardening values, kernel values,
+# fail2ban journal output, nginx log contents, key metadata, and TLS/HTTP response details
+# have no stated expected outcome. Site-specific checks run only when nginx_sites is supplied.
+---
+- name: Verify nginx multisite deployment
+  hosts: all
+  gather_facts: false
+  tasks:
+    - name: Verify required packages are installed
+      ansible.builtin.package_facts:
+        manager: auto
+
+    - name: Assert required packages are installed
+      ansible.builtin.assert:
+        that:
+          - item_package in ansible_facts['packages']
+        fail_msg: "Required package is not installed: {{ item_package }}"
+      loop:
+        - nginx
+        - fail2ban
+        - ufw
+        - openssl
+        - ca-certificates
+      loop_control:
+        loop_var: item_package
+
+    - name: Gather service facts
+      ansible.builtin.service_facts:
+
+    - name: Assert nginx and fail2ban are enabled and active
+      ansible.builtin.assert:
+        that:
+          - ansible_facts['services'][item_service + '.service']['status'] == 'enabled'
+          - ansible_facts['services'][item_service + '.service']['state'] == 'running'
+        fail_msg: "Service is not enabled and active: {{ item_service }}"
+      loop:
+        - nginx
+        - fail2ban
+      loop_control:
+        loop_var: item_service
+
+    - name: Validate nginx configuration
+      ansible.builtin.command:
+        argv:
+          - nginx
+          - -t
+      changed_when: false
+      register: nginx_config_test
+
+    - name: Assert nginx configuration is valid
+      ansible.builtin.assert:
+        that:
+          - nginx_config_test['rc'] == 0
+        fail_msg: "nginx configuration validation failed"
+
+    - name: Verify HTTP is listening
+      ansible.builtin.wait_for:
+        host: 127.0.0.1
+        port: 80
+        state: started
+        timeout: 10
+
+    - name: Verify HTTPS is listening
+      ansible.builtin.wait_for:
+        host: 127.0.0.1
+        port: 443
+        state: started
+        timeout: 10
+
+    - name: Verify site index files
+      ansible.builtin.stat:
+        path: "{{ item_site['document_root'] }}/index.html"
+      register: site_index_files
+      loop: "{{ nginx_sites | default([]) }}"
+      loop_control:
+        loop_var: item_site
+
+    - name: Assert each site document contains index.html
+      ansible.builtin.assert:
+        that:
+          - item_index['stat']['isreg'] | default(false)
+        fail_msg: "Site index.html is missing"
+      loop: "{{ site_index_files['results'] }}"
+      loop_control:
+        loop_var: item_index
+
+    - name: Verify available site configurations
+      ansible.builtin.stat:
+        path: "/etc/nginx/sites-available/{{ item_site['name'] }}"
+      register: available_site_files
+      loop: "{{ nginx_sites | default([]) }}"
+      loop_control:
+        loop_var: item_site
+
+    - name: Assert each available site configuration exists
+      ansible.builtin.assert:
+        that:
+          - item_available['stat']['isreg'] | default(false)
+        fail_msg: "Available site configuration is missing"
+      loop: "{{ available_site_files['results'] }}"
+      loop_control:
+        loop_var: item_available
+
+    - name: Verify enabled site links
+      ansible.builtin.stat:
+        path: "/etc/nginx/sites-enabled/{{ item_site['name'] }}"
+        follow: false
+      register: enabled_site_links
+      loop: "{{ nginx_sites | default([]) }}"
+      loop_control:
+        loop_var: item_site
+
+    - name: Assert each enabled site link targets its available configuration
+      ansible.builtin.assert:
+        that:
+          - item_enabled['stat']['islnk'] | default(false)
+          - item_enabled['stat']['lnk_source'] == '/etc/nginx/sites-available/' + item_enabled['item']['name']
+        fail_msg: "Enabled site link is missing or has the wrong target"
+      loop: "{{ enabled_site_links['results'] }}"
+      loop_control:
+        loop_var: item_enabled
+
+    - name: Verify nginx default site is absent
+      ansible.builtin.stat:
+        path: /etc/nginx/sites-enabled/default
+      register: default_site
+
+    - name: Assert nginx default site is absent
+      ansible.builtin.assert:
+        that:
+          - not default_site['stat']['exists']
+        fail_msg: "The default nginx site is present"
+
+    - name: Read site configurations
+      ansible.builtin.slurp:
+        src: "/etc/nginx/sites-available/{{ item_site['name'] }}"
+      register: site_configurations
+      loop: "{{ nginx_sites | default([]) }}"
+      loop_control:
+        loop_var: item_site
+
+    - name: Assert each site configuration names its server and document root
+      ansible.builtin.assert:
+        that:
+          - (item_config['content'] | b64decode) is search('server_name\\s+' + (item_config['item']['name'] | regex_escape))
+          - (item_config['content'] | b64decode) is search('root\\s+' + (item_config['item']['document_root'] | regex_escape))
+        fail_msg: "Site configuration does not contain the expected server name and document root"
+      loop: "{{ site_configurations['results'] }}"
+      loop_control:
+        loop_var: item_config
+
+    - name: Verify site access logs
+      ansible.builtin.stat:
+        path: "/var/log/nginx/{{ item_site['name'] }}_access.log"
+      register: site_access_logs
+      loop: "{{ nginx_sites | default([]) }}"
+      loop_control:
+        loop_var: item_site
+
+    - name: Verify site error logs
+      ansible.builtin.stat:
+        path: "/var/log/nginx/{{ item_site['name'] }}_error.log"
+      register: site_error_logs
+      loop: "{{ nginx_sites | default([]) }}"
+      loop_control:
+        loop_var: item_site
+
+    - name: Assert each site access log exists
+      ansible.builtin.assert:
+        that:
+          - item_access['stat']['exists']
+        fail_msg: "Expected nginx site access log is missing"
+      loop: "{{ site_access_logs['results'] }}"
+      loop_control:
+        loop_var: item_access
+
+    - name: Assert each site error log exists
+      ansible.builtin.assert:
+        that:
+          - item_error['stat']['exists']
+        fail_msg: "Expected nginx site error log is missing"
+      loop: "{{ site_error_logs['results'] }}"
+      loop_control:
+        loop_var: item_error
+
+    - name: Verify SSL certificate files for SSL-enabled sites
+      ansible.builtin.stat:
+        path: "/etc/ssl/certs/{{ item_site['name'] }}.crt"
+      register: ssl_certificate_files
+      loop: "{{ nginx_sites | default([]) | selectattr('ssl_enabled', 'equalto', true) | list }}"
+      loop_control:
+        loop_var: item_site
+
+    - name: Assert SSL certificate files exist
+      ansible.builtin.assert:
+        that:
+          - item_certificate['stat']['isreg'] | default(false)
+        fail_msg: "Expected SSL certificate file is missing"
+      loop: "{{ ssl_certificate_files['results'] }}"
+      loop_control:
+        loop_var: item_certificate
+
+    - name: Verify SSL private keys for SSL-enabled sites
+      ansible.builtin.stat:
+        path: "/etc/ssl/private/{{ item_site['name'] }}.key"
+      register: ssl_key_files
+      loop: "{{ nginx_sites | default([]) | selectattr('ssl_enabled', 'equalto', true) | list }}"
+      loop_control:
+        loop_var: item_site
+
+    - name: Assert SSL private key files exist
+      ansible.builtin.assert:
+        that:
+          - item_key['stat']['isreg'] | default(false)
+        fail_msg: "Expected SSL private key file is missing"
+      loop: "{{ ssl_key_files['results'] }}"
+      loop_control:
+        loop_var: item_key
