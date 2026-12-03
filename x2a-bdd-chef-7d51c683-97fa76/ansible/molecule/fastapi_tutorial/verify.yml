@@ -1,0 +1,171 @@
+---
+# Unsupported pre-flight checks: version/list/status output, file ownership and mode, non-RedHat
+# PostgreSQL data paths, secret-bearing authentication, unit/log/process diagnostics, the curl
+# response body/status, and second-run idempotence have no safe stated assertion here.
+- name: Verify fastapi-tutorial pre-flight checks
+  hosts: all
+  gather_facts: true
+  tasks:
+    - name: Collect installed package facts
+      ansible.builtin.package_facts:
+        manager: auto
+
+    - name: Assert Fedora and RHEL packages are installed
+      ansible.builtin.assert:
+        that:
+          - "item_package in ansible_facts['packages']"
+      loop:
+        - python3
+        - python3-pip
+        - git
+        - postgresql-server
+        - postgresql-contrib
+        - libpq-devel
+      loop_control:
+        loop_var: item_package
+      when: ansible_facts['os_family'] == 'RedHat'
+
+    - name: Assert non-Fedora and non-RHEL packages are installed
+      ansible.builtin.assert:
+        that:
+          - "item_package in ansible_facts['packages']"
+      loop:
+        - python3
+        - python3-pip
+        - python3-venv
+        - git
+        - postgresql
+        - postgresql-contrib
+        - libpq-dev
+      loop_control:
+        loop_var: item_package
+      when: ansible_facts['os_family'] != 'RedHat'
+
+    - name: Check Fedora and RHEL PostgreSQL initialization
+      ansible.builtin.stat:
+        path: /var/lib/pgsql/data/PG_VERSION
+      register: postgresql_version_file
+      when: ansible_facts['os_family'] == 'RedHat'
+
+    - name: Assert Fedora and RHEL PostgreSQL is initialized
+      ansible.builtin.assert:
+        that:
+          - postgresql_version_file['stat']['exists']
+      when: ansible_facts['os_family'] == 'RedHat'
+
+    - name: Check the application directory and requirements file
+      ansible.builtin.stat:
+        path: "{{ item_application_path }}"
+      loop:
+        - /opt/fastapi-tutorial
+        - /opt/fastapi-tutorial/requirements.txt
+      loop_control:
+        loop_var: item_application_path
+      register: application_paths
+
+    - name: Assert the application directory and requirements file exist
+      ansible.builtin.assert:
+        that:
+          - item_application_path_result['stat']['exists']
+      loop: "{{ application_paths['results'] }}"
+      loop_control:
+        loop_var: item_application_path_result
+
+    - name: Check virtual environment executables
+      ansible.builtin.stat:
+        path: "{{ item_virtualenv_executable }}"
+      loop:
+        - /opt/fastapi-tutorial/venv/bin/python
+        - /opt/fastapi-tutorial/venv/bin/pip
+      loop_control:
+        loop_var: item_virtualenv_executable
+      register: virtualenv_executables
+
+    - name: Assert virtual environment executables are present and executable
+      ansible.builtin.assert:
+        that:
+          - item_virtualenv_result['stat']['exists']
+          - item_virtualenv_result['stat']['executable']
+      loop: "{{ virtualenv_executables['results'] }}"
+      loop_control:
+        loop_var: item_virtualenv_result
+
+    - name: Check the application environment file
+      ansible.builtin.stat:
+        path: /opt/fastapi-tutorial/.env
+      register: environment_file
+
+    - name: Assert the application environment file exists
+      ansible.builtin.assert:
+        that:
+          - environment_file['stat']['exists']
+          - environment_file['stat']['isreg']
+
+    - name: Read non-secret environment settings
+      ansible.builtin.slurp:
+        src: /opt/fastapi-tutorial/.env
+      register: environment_content
+
+    - name: Assert expected environment settings are present
+      ansible.builtin.assert:
+        that:
+          - "'PROJECT_NAME=\"FastAPI Tutorial\"' in (environment_content['content'] | b64decode)"
+          - "'API_VERSION=1.0.0' in (environment_content['content'] | b64decode)"
+          - "(environment_content['content'] | b64decode) is search('^DATABASE_URL=', multiline=True)"
+
+    - name: Check PostgreSQL and FastAPI services
+      ansible.builtin.service_facts:
+
+    - name: Assert PostgreSQL is enabled and active
+      ansible.builtin.assert:
+        that:
+          - "ansible_facts['services']['postgresql.service']['state'] == 'running'"
+          - "ansible_facts['services']['postgresql.service']['status'] == 'enabled'"
+
+    - name: Assert PostgreSQL accepts TCP connections
+      ansible.builtin.wait_for:
+        host: 127.0.0.1
+        port: 5432
+        state: started
+        timeout: 5
+
+    - name: Assert the FastAPI service is enabled and active
+      ansible.builtin.assert:
+        that:
+          - "'fastapi-tutorial.service' in ansible_facts['services']"
+          - "ansible_facts['services']['fastapi-tutorial.service']['state'] == 'running'"
+          - "ansible_facts['services']['fastapi-tutorial.service']['status'] == 'enabled'"
+
+    - name: Check the FastAPI systemd unit file
+      ansible.builtin.stat:
+        path: /etc/systemd/system/fastapi-tutorial.service
+      register: fastapi_unit_file
+
+    - name: Assert the FastAPI systemd unit file exists
+      ansible.builtin.assert:
+        that:
+          - fastapi_unit_file['stat']['exists']
+          - fastapi_unit_file['stat']['isreg']
+
+    - name: Check the application repository branch
+      ansible.builtin.command:
+        argv:
+          - git
+          - -C
+          - /opt/fastapi-tutorial
+          - branch
+          - --show-current
+      register: repository_branch
+      changed_when: false
+
+    - name: Assert the application repository remains on main
+      ansible.builtin.assert:
+        that:
+          - repository_branch['stdout'] | trim == 'main'
+
+    - name: Assert the FastAPI TCP listener is available
+      ansible.builtin.wait_for:
+        host: 127.0.0.1
+        port: 8000
+        state: started
+        timeout: 5
