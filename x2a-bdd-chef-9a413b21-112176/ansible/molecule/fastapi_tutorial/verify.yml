@@ -1,0 +1,269 @@
+---
+# Unsupported checks: exact interpreter versions, Git branch, optional HTTP smoke test,
+# service logs, and the Fedora/RHEL-only initialization diagnostic have no portable
+# expected outcome suitable for a read-only assertion.
+- name: Verify fastapi-tutorial deployment
+  hosts: all
+  gather_facts: true
+  tasks:
+    - name: Confirm python3 executable is available
+      ansible.builtin.command:
+        argv: [command, -v, python3]
+      register: item_python
+      changed_when: false
+
+    - name: Assert python3 executable is available
+      ansible.builtin.assert:
+        that: item_python.rc == 0
+        fail_msg: "python3 executable is unavailable"
+
+    - name: Confirm git executable is available
+      ansible.builtin.command:
+        argv: [command, -v, git]
+      register: item_git
+      changed_when: false
+
+    - name: Assert git executable is available
+      ansible.builtin.assert:
+        that: item_git.rc == 0
+        fail_msg: "git executable is unavailable"
+
+    - name: Check virtual-environment Python executable
+      ansible.builtin.stat:
+        path: /opt/fastapi-tutorial/venv/bin/python
+      register: item_venv_python
+
+    - name: Assert virtual-environment Python is executable
+      ansible.builtin.assert:
+        that:
+          - item_venv_python.stat.exists
+          - item_venv_python.stat.isreg
+          - item_venv_python.stat.executable
+        fail_msg: "The virtual-environment Python executable is missing or not executable"
+
+    - name: Confirm repository is a Git work tree
+      ansible.builtin.command:
+        argv: [git, -C, /opt/fastapi-tutorial, rev-parse, --is-inside-work-tree]
+      register: item_repository
+      changed_when: false
+
+    - name: Assert repository is a Git work tree
+      ansible.builtin.assert:
+        that:
+          - item_repository.rc == 0
+          - item_repository.stdout | trim == 'true'
+        fail_msg: "The application directory is not a Git work tree"
+
+    - name: Check application requirements file
+      ansible.builtin.stat:
+        path: /opt/fastapi-tutorial/requirements.txt
+      register: item_requirements
+
+    - name: Assert application requirements file exists
+      ansible.builtin.assert:
+        that:
+          - item_requirements.stat.exists
+          - item_requirements.stat.isreg
+        fail_msg: "The application requirements file is missing"
+
+    - name: Gather service facts
+      ansible.builtin.service_facts:
+
+    - name: Assert PostgreSQL service is active
+      ansible.builtin.assert:
+        that: ansible_facts.services['postgresql.service']['state'] == 'running'
+        fail_msg: "The postgresql service is not active"
+
+    - name: Check PostgreSQL service is enabled
+      ansible.builtin.command:
+        argv: [systemctl, is-enabled, postgresql]
+      register: item_postgresql_enabled
+      changed_when: false
+
+    - name: Assert PostgreSQL service is enabled
+      ansible.builtin.assert:
+        that:
+          - item_postgresql_enabled.rc == 0
+          - item_postgresql_enabled.stdout | trim == 'enabled'
+        fail_msg: "The postgresql service is not enabled"
+
+    - name: Check PostgreSQL role exists
+      ansible.builtin.command:
+        argv: [sudo, -u, postgres, psql, -tAc, "SELECT 1 FROM pg_roles WHERE rolname = 'fastapi';"]
+      register: item_postgresql_role
+      changed_when: false
+
+    - name: Assert PostgreSQL role exists
+      ansible.builtin.assert:
+        that:
+          - item_postgresql_role.rc == 0
+          - item_postgresql_role.stdout | trim == '1'
+        fail_msg: "The fastapi PostgreSQL role is missing"
+
+    - name: Check PostgreSQL database owner
+      ansible.builtin.command:
+        argv: [sudo, -u, postgres, psql, -tAc, "SELECT datname, pg_get_userbyid(datdba) FROM pg_database WHERE datname = 'fastapi_db';"]
+      register: item_postgresql_database
+      changed_when: false
+
+    - name: Assert PostgreSQL database exists and is owned by fastapi
+      ansible.builtin.assert:
+        that:
+          - item_postgresql_database.rc == 0
+          - item_postgresql_database.stdout | trim == 'fastapi_db|fastapi'
+        fail_msg: "The fastapi_db database is missing or has the wrong owner"
+
+    - name: Check connection to fastapi_db
+      ansible.builtin.command:
+        argv: [sudo, -u, postgres, psql, -d, fastapi_db, -c, "SELECT current_database(), current_user;"]
+      register: item_postgresql_connection
+      changed_when: false
+
+    - name: Assert connection to fastapi_db succeeds
+      ansible.builtin.assert:
+        that: item_postgresql_connection.rc == 0
+        fail_msg: "A connection to fastapi_db could not be established"
+
+    - name: Check fastapi_db privileges
+      ansible.builtin.command:
+        argv: [sudo, -u, postgres, psql, -tAc, "SELECT datname, datacl FROM pg_database WHERE datname = 'fastapi_db';"]
+      register: item_postgresql_privileges
+      changed_when: false
+
+    - name: Assert fastapi has privileges on fastapi_db
+      ansible.builtin.assert:
+        that:
+          - item_postgresql_privileges.rc == 0
+          - item_postgresql_privileges.stdout is search('fastapi')
+        fail_msg: "Privileges for fastapi on fastapi_db were not confirmed"
+
+    - name: Check non-secret environment settings
+      ansible.builtin.command:
+        argv: [grep, -E, '^(PROJECT_NAME|API_VERSION)=', /opt/fastapi-tutorial/.env]
+      register: item_environment_settings
+      changed_when: false
+
+    - name: Assert non-secret environment settings are present
+      ansible.builtin.assert:
+        that: item_environment_settings.rc == 0
+        fail_msg: "PROJECT_NAME and API_VERSION settings are missing from .env"
+
+    - name: Check environment file is non-empty
+      ansible.builtin.stat:
+        path: /opt/fastapi-tutorial/.env
+      register: item_environment_file
+
+    - name: Assert environment file is non-empty
+      ansible.builtin.assert:
+        that:
+          - item_environment_file.stat.exists
+          - item_environment_file.stat.size | int > 0
+        fail_msg: "The application environment file is missing or empty"
+
+    - name: Check environment database URL without printing it
+      ansible.builtin.command:
+        argv: [awk, -F=, '$1 == "DATABASE_URL" && $2 != "" { found=1 } END { exit !found }', /opt/fastapi-tutorial/.env]
+      register: item_environment_url
+      changed_when: false
+
+    - name: Assert environment database URL is non-empty
+      ansible.builtin.assert:
+        that: item_environment_url.rc == 0
+        fail_msg: "DATABASE_URL is missing or empty in .env"
+
+    - name: Check FastAPI systemd unit contents
+      ansible.builtin.command:
+        argv: [grep, -E, '^(Description|After|Type|User|WorkingDirectory|Environment|ExecStart|Restart|WantedBy)', /etc/systemd/system/fastapi-tutorial.service]
+      register: item_unit_contents
+      changed_when: false
+
+    - name: Assert FastAPI systemd unit contains expected settings
+      ansible.builtin.assert:
+        that: item_unit_contents.rc == 0
+        fail_msg: "Expected settings are missing from the FastAPI systemd unit"
+
+    - name: Validate FastAPI systemd unit
+      ansible.builtin.command:
+        argv: [systemd-analyze, verify, /etc/systemd/system/fastapi-tutorial.service]
+      changed_when: false
+
+    - name: Assert FastAPI service is active
+      ansible.builtin.assert:
+        that: ansible_facts.services['fastapi-tutorial.service']['state'] == 'running'
+        fail_msg: "The fastapi-tutorial service is not active"
+
+    - name: Check FastAPI service is enabled
+      ansible.builtin.command:
+        argv: [systemctl, is-enabled, fastapi-tutorial]
+      register: item_fastapi_enabled
+      changed_when: false
+
+    - name: Assert FastAPI service is enabled
+      ansible.builtin.assert:
+        that:
+          - item_fastapi_enabled.rc == 0
+          - item_fastapi_enabled.stdout | trim == 'enabled'
+        fail_msg: "The fastapi-tutorial service is not enabled"
+
+    - name: Check Uvicorn process
+      ansible.builtin.command:
+        argv: [pgrep, -af, 'uvicorn app.main:app']
+      register: item_uvicorn
+      changed_when: false
+
+    - name: Assert Uvicorn process is running
+      ansible.builtin.assert:
+        that: item_uvicorn.rc == 0
+        fail_msg: "The Uvicorn application process is not running"
+
+    - name: Check FastAPI port listener
+      ansible.builtin.command:
+        argv: [ss, -tlnp]
+      register: item_listener
+      changed_when: false
+
+    - name: Assert FastAPI listens on 0.0.0.0 port 8000
+      ansible.builtin.assert:
+        that:
+          - item_listener.rc == 0
+          - item_listener.stdout is search('0.0.0.0:8000')
+        fail_msg: "Port 8000 is not listening on 0.0.0.0"
+
+    - name: Check FastAPI restart policy
+      ansible.builtin.command:
+        argv: [systemctl, show, fastapi-tutorial, --property=Restart]
+      register: item_restart
+      changed_when: false
+
+    - name: Assert FastAPI restart policy is always
+      ansible.builtin.assert:
+        that:
+          - item_restart.rc == 0
+          - item_restart.stdout | trim == 'Restart=always'
+        fail_msg: "The fastapi-tutorial restart policy is not always"
+
+    - name: Check FastAPI systemd unit ownership and mode
+      ansible.builtin.stat:
+        path: /etc/systemd/system/fastapi-tutorial.service
+      register: item_unit_file
+
+    - name: Assert FastAPI systemd unit is root-owned with mode 0644
+      ansible.builtin.assert:
+        that:
+          - item_unit_file.stat.pw_name == 'root'
+          - item_unit_file.stat.gr_name == 'root'
+          - item_unit_file.stat.mode == '0644'
+        fail_msg: "The FastAPI systemd unit ownership or mode is incorrect"
+
+    - name: Check environment file ownership and policy mode
+      ansible.builtin.stat:
+        path: /opt/fastapi-tutorial/.env
+      register: item_environment_ownership
+
+    - name: Assert environment file is root-owned and protected
+      ansible.builtin.assert:
+        that:
+          - item_environment_ownership.stat.pw_name == 'root'
+          - item_environment_ownership.stat.gr_name == 'root'
+          - item_environment_ownership.stat.mode in ['0600', '0644']
+        fail_msg: "The application environment file ownership or policy mode is incorrect"
