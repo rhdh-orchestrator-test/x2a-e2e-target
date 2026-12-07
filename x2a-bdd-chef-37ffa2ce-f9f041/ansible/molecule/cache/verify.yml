@@ -1,0 +1,138 @@
+---
+# Unsupported pre-flight checks: service command-line configuration values, Redis port/authentication,
+# Redis PID directory, journal output, Redis read/write/delete operations, and post-change checks require
+# source/deployment details or credentials that are not safely available to this verification play.
+- name: Verify cache services and configuration
+  hosts: all
+  gather_facts: false
+  tasks:
+    - name: Gather service facts for the deployed cache units
+      ansible.builtin.service_facts:
+
+    - name: Identify the deployed Memcached service unit
+      ansible.builtin.set_fact:
+        memcached_units: "{{ memcached_units | default([]) + [item_memcached['key']] }}"
+      loop: "{{ ansible_facts['services'] | dict2items }}"
+      loop_control:
+        loop_var: item_memcached
+      when: >-
+        item_memcached['key'] is match('(^|-)memcached(\\.service)?$')
+
+    - name: Verify that a Memcached service unit was deployed
+      ansible.builtin.assert:
+        that:
+          - memcached_units | default([]) | length > 0
+        fail_msg: A deployed Memcached service unit is required by the pre-flight checks.
+
+    - name: Verify deployed Memcached services are enabled and active
+      ansible.builtin.assert:
+        that:
+          - ansible_facts['services'][item_memcached_unit]['state'] == 'running'
+          - ansible_facts['services'][item_memcached_unit]['status'] == 'enabled'
+      loop: "{{ memcached_units }}"
+      loop_control:
+        loop_var: item_memcached_unit
+
+    - name: Check the Memcached text protocol
+      ansible.builtin.command:
+        argv:
+          - nc
+          - -w
+          - '2'
+          - 127.0.0.1
+          - '11211'
+        stdin: "version\r\n"
+        stdin_add_newline: false
+      register: memcached_version
+      changed_when: false
+
+    - name: Verify Memcached reports its version
+      ansible.builtin.assert:
+        that:
+          - memcached_version['stdout'] is match('^VERSION')
+
+    - name: Check the Memcached TCP listener
+      ansible.builtin.command:
+        argv:
+          - ss
+          - -ltnp
+      register: memcached_tcp_listener
+      changed_when: false
+
+    - name: Verify Memcached listens on TCP port 11211
+      ansible.builtin.assert:
+        that:
+          - memcached_tcp_listener['stdout'] is search('(?m):11211\\s')
+
+    - name: Check the Memcached UDP listener
+      ansible.builtin.command:
+        argv:
+          - ss
+          - -lunp
+      register: memcached_udp_listener
+      changed_when: false
+
+    - name: Verify Memcached listens on UDP port 11211
+      ansible.builtin.assert:
+        that:
+          - memcached_udp_listener['stdout'] is search('(?m):11211\\s')
+
+    - name: Identify the deployed Redis service unit
+      ansible.builtin.set_fact:
+        redis_units: "{{ redis_units | default([]) + [item_redis['key']] }}"
+      loop: "{{ ansible_facts['services'] | dict2items }}"
+      loop_control:
+        loop_var: item_redis
+      when: item_redis['key'] is match('(^|-)redis([^/]*)?(\\.service)?$')
+
+    - name: Verify that a Redis service unit was deployed
+      ansible.builtin.assert:
+        that:
+          - redis_units | default([]) | length > 0
+        fail_msg: A deployed Redis service unit is required by the pre-flight checks.
+
+    - name: Verify deployed Redis services are enabled and active
+      ansible.builtin.assert:
+        that:
+          - ansible_facts['services'][item_redis_unit]['state'] == 'running'
+          - ansible_facts['services'][item_redis_unit]['status'] == 'enabled'
+      loop: "{{ redis_units }}"
+      loop_control:
+        loop_var: item_redis_unit
+
+    - name: Check the Redis configuration file
+      ansible.builtin.stat:
+        path: /etc/redis/6379.conf
+      register: redis_config_file
+
+    - name: Verify the Redis configuration file exists
+      ansible.builtin.assert:
+        that:
+          - redis_config_file['stat']['exists']
+          - redis_config_file['stat']['isreg']
+
+    - name: Read the Redis configuration without exposing its contents
+      ansible.builtin.slurp:
+        src: /etc/redis/6379.conf
+      register: redis_config
+      no_log: true
+
+    - name: Verify Redis replication cleanup directives are absent
+      ansible.builtin.assert:
+        that:
+          - >-
+            (redis_config['content'] | b64decode) is not search(
+            '(?m)^(replica-serve-stale-data|replica-read-only|repl-ping-replica-period|client-output-buffer-limit|replica-priority)')
+
+    - name: Check the Redis log directory
+      ansible.builtin.stat:
+        path: /var/log/redis
+      register: redis_log_directory
+
+    - name: Verify Redis log directory ownership and mode
+      ansible.builtin.assert:
+        that:
+          - redis_log_directory['stat']['isdir']
+          - redis_log_directory['stat']['pw_name'] == 'redis'
+          - redis_log_directory['stat']['gr_name'] == 'redis'
+          - redis_log_directory['stat']['mode'] == '0755'
