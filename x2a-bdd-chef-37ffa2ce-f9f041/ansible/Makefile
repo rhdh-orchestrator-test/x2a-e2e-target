@@ -1,11 +1,11 @@
-ARTIFACT_SUBMISSION_URL ?= http://localhost:8080/artifacts
-
 .PHONY: generate_artifacts push_artifacts
 
+ARTIFACT_SUBMISSION_URL ?= http://artifact-submission.example/upload
+
 generate_artifacts:
-	@printf '%s\n' '123as' > 123as.txt
-	@printf '%s\n' 'c' > c.txt
-	@printf '%s\n' 'b' > b.txt
+	@printf '123as artifact\n' > 123as.txt
+	@printf 'c artifact\n' > c.txt
+	@printf 'b artifact\n' > b.txt
 
 push_artifacts: generate_artifacts
 	@curl --fail --silent --show-error --upload-file c.txt "$(ARTIFACT_SUBMISSION_URL)"
