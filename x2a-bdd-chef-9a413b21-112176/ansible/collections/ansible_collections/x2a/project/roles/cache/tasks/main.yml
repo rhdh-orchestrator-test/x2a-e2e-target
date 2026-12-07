@@ -1,0 +1,37 @@
+---
+- name: Validate credential variables
+  ansible.builtin.include_tasks: validate_credentials.yml
+
+- name: Configure Memcached
+  ansible.builtin.include_tasks: memcached.yml
+
+- name: Configure Redis cache  # noqa: L038 - external role is declared in the role's requirements.yml
+  ansible.builtin.include_role:
+    name: eloy.redis.redis
+  no_log: "{{ redisio_secure_logging }}"
+  vars:
+    redis_requirepass: "{{ redisio_requirepass }}"
+
+- name: Create Redis log directory
+  ansible.builtin.file:
+    path: /var/log/redis
+    state: directory
+    owner: redis
+    group: redis
+    mode: "0755"
+    recurse: true
+
+- name: Remove replication directives from Redis configuration
+  ansible.builtin.replace:
+    path: /etc/redis/6379.conf
+    regexp: ^{{ item_redis_directive }}.*$
+    replace: ""
+    backup: true
+  loop:
+    - replica-serve-stale-data
+    - replica-read-only
+    - repl-ping-replica-period
+    - client-output-buffer-limit
+    - replica-priority
+  loop_control:
+    loop_var: item_redis_directive
