@@ -1,0 +1,258 @@
+---
+# Unsupported pre-flight diagnostics: readlink target, curl response details, certificate
+# subject/date output, key ownership output, sysctl values, and log tail output have no
+# stated expected result. UFW and Fail2ban checks below retain only their explicit
+# rule/jail presence expectations.
+- name: Verify nginx multisite pre-flight checks
+  hosts: all
+  gather_facts: true
+  tasks:
+    - name: Gather installed package facts
+      ansible.builtin.package_facts:
+        manager: auto
+
+    - name: Verify required packages are installed
+      ansible.builtin.assert:
+        that:
+          - item_package in ansible_facts.packages
+        fail_msg: Required package is not installed.
+      loop:
+        - nginx
+        - fail2ban
+        - ufw
+        - openssl
+        - ca-certificates
+      loop_control:
+        loop_var: item_package
+
+    - name: Gather service facts
+      ansible.builtin.service_facts:
+
+    - name: Verify required services are running
+      ansible.builtin.assert:
+        that:
+          - item_service in ansible_facts.services
+          - ansible_facts.services[item_service]['state'] == 'running'
+        fail_msg: Required service is not running.
+      loop:
+        - nginx.service
+        - fail2ban.service
+        - sshd.service
+      loop_control:
+        loop_var: item_service
+
+    - name: Validate nginx configuration
+      ansible.builtin.command:
+        argv:
+          - nginx
+          - -t
+      register: nginx_test_result
+      changed_when: false
+
+    - name: Assert nginx configuration is valid
+      ansible.builtin.assert:
+        that:
+          - nginx_test_result['rc'] == 0
+        fail_msg: Nginx configuration validation failed.
+
+    - name: Inspect expanded nginx configuration
+      ansible.builtin.command:
+        argv:
+          - nginx
+          - -T
+      register: nginx_dump_result
+      changed_when: false
+
+    - name: Assert all configured site names are present in nginx configuration
+      ansible.builtin.assert:
+        that:
+          - nginx_dump_result['stdout'] is search(item_site)
+        fail_msg: A configured site name is missing from nginx configuration.
+      loop:
+        - ci.cluster.local
+        - status.cluster.local
+        - test.cluster.local
+      loop_control:
+        loop_var: item_site
+
+    - name: Read nginx base configuration
+      ansible.builtin.slurp:
+        src: /etc/nginx/nginx.conf
+      register: nginx_config_content
+
+    - name: Verify required base nginx configuration directives
+      ansible.builtin.assert:
+        that:
+          - nginx_config_content['content'] | b64decode is search(item_directive)
+        fail_msg: A required base nginx configuration directive is missing.
+      loop:
+        - worker_processes
+        - worker_connections
+        - access_log
+        - error_log
+        - gzip
+        - sites-enabled
+      loop_control:
+        loop_var: item_directive
+
+    - name: Read nginx security configuration
+      ansible.builtin.slurp:
+        src: /etc/nginx/conf.d/security.conf
+      register: nginx_security_content
+
+    - name: Verify required nginx security directives
+      ansible.builtin.assert:
+        that:
+          - nginx_security_content['content'] | b64decode is search(item_security_directive)
+        fail_msg: A required nginx security directive is missing.
+      loop:
+        - server_tokens
+        - limit_req_zone
+        - client_max_body_size
+        - ssl_protocols
+        - ssl_ciphers
+      loop_control:
+        loop_var: item_security_directive
+
+    - name: Verify configured files and directories exist
+      ansible.builtin.stat:
+        path: "{{ item_path }}"
+      register: configured_path_results
+      loop:
+        - /etc/fail2ban/jail.local
+        - /etc/sysctl.d/99-security.conf
+        - /etc/ssh/sshd_config
+        - /etc/nginx/nginx.conf
+        - /etc/nginx/conf.d/security.conf
+        - /etc/nginx/secrets/site_token
+        - /etc/nginx/sites-available/ci.cluster.local
+        - /etc/nginx/sites-available/status.cluster.local
+        - /etc/nginx/sites-available/test.cluster.local
+        - /etc/nginx/sites-enabled/ci.cluster.local
+        - /etc/nginx/sites-enabled/status.cluster.local
+        - /etc/nginx/sites-enabled/test.cluster.local
+        - /etc/ssl/certs/ci.cluster.local.crt
+        - /etc/ssl/private/ci.cluster.local.key
+        - /etc/ssl/certs/status.cluster.local.crt
+        - /etc/ssl/private/status.cluster.local.key
+        - /etc/ssl/certs/test.cluster.local.crt
+        - /etc/ssl/private/test.cluster.local.key
+        - /var/www/ci.cluster.local/index.html
+        - /var/www/status.cluster.local/index.html
+        - /var/www/test.cluster.local/index.html
+        - /var/log/nginx/access.log
+        - /var/log/nginx/error.log
+        - /var/log/nginx/ci.cluster.local_access.log
+        - /var/log/nginx/ci.cluster.local_error.log
+        - /var/log/nginx/status.cluster.local_access.log
+        - /var/log/nginx/status.cluster.local_error.log
+        - /var/log/nginx/test.cluster.local_access.log
+        - /var/log/nginx/test.cluster.local_error.log
+        - /var/log/auth.log
+      loop_control:
+        loop_var: item_path
+
+    - name: Assert configured files and directories exist
+      ansible.builtin.assert:
+        that:
+          - item_path_result['stat']['exists']
+        fail_msg: A pre-flight path is missing.
+      loop: "{{ configured_path_results['results'] }}"
+      loop_control:
+        loop_var: item_path_result
+
+    - name: Verify the default nginx site is absent
+      ansible.builtin.stat:
+        path: /etc/nginx/sites-enabled/default
+      register: default_site_result
+
+    - name: Assert the default nginx site is absent
+      ansible.builtin.assert:
+        that:
+          - not default_site_result['stat']['exists']
+        fail_msg: The default nginx site is present.
+
+    - name: Verify the site token has the required mode
+      ansible.builtin.stat:
+        path: /etc/nginx/secrets/site_token
+      register: site_token_result
+
+    - name: Assert the site token mode is 0600
+      ansible.builtin.assert:
+        that:
+          - site_token_result['stat']['mode'] == '0600'
+        fail_msg: The site token does not have mode 0600.
+
+    - name: Verify HTTP, HTTPS, and SSH listeners
+      ansible.builtin.wait_for:
+        host: 127.0.0.1
+        port: "{{ item_listener }}"
+        state: started
+        timeout: 5
+      loop:
+        - 80
+        - 443
+        - 22
+      loop_control:
+        loop_var: item_listener
+
+    - name: Check firewall status
+      ansible.builtin.command:
+        argv:
+          - ufw
+          - status
+      register: ufw_status_result
+      changed_when: false
+
+    - name: Assert required firewall rules are present
+      ansible.builtin.assert:
+        that:
+          - ufw_status_result['stdout'] is search(item_firewall_rule)
+        fail_msg: A required firewall rule is missing.
+      loop:
+        - 22/tcp
+        - 80/tcp
+        - 443/tcp
+      loop_control:
+        loop_var: item_firewall_rule
+
+    - name: Verify Fail2ban jails are available
+      ansible.builtin.command:
+        argv:
+          - fail2ban-client
+          - status
+          - "{{ item_jail }}"
+      register: fail2ban_jail_results
+      changed_when: false
+      loop:
+        - sshd
+        - nginx-http-auth
+        - nginx-limit-req
+        - nginx-botsearch
+      loop_control:
+        loop_var: item_jail
+
+    - name: Assert Fail2ban jail checks succeeded
+      ansible.builtin.assert:
+        that:
+          - item_jail_result['rc'] == 0
+        fail_msg: A required Fail2ban jail is unavailable.
+      loop: "{{ fail2ban_jail_results['results'] }}"
+      loop_control:
+        loop_var: item_jail_result
+
+    - name: Read SSH hardening configuration
+      ansible.builtin.slurp:
+        src: /etc/ssh/sshd_config
+      register: sshd_config_content
+
+    - name: Verify SSH hardening directives
+      ansible.builtin.assert:
+        that:
+          - sshd_config_content['content'] | b64decode is search(item_ssh_directive)
+        fail_msg: A required SSH hardening directive is missing.
+      loop:
+        - '^PermitRootLogin no'
+        - '^PasswordAuthentication no'
+      loop_control:
+        loop_var: item_ssh_directive
