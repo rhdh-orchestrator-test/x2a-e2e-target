@@ -1,0 +1,163 @@
+---
+# Unsupported pre-flight checks: Memcached version/stats protocol probes and Redis authenticated
+# connectivity require client credentials or interactive protocol input; Redis service status,
+# journal inspection, and ownership suitability have no verified service/credential details here.
+- name: Verify cache services
+  hosts: all
+  gather_facts: true
+  tasks:
+    - name: Verify the memcached service is active and enabled
+      ansible.builtin.service_facts:
+
+    - name: Assert the memcached service is active and enabled
+      ansible.builtin.assert:
+        that:
+          - "'memcached.service' in ansible_facts['services']"
+          - ansible_facts['services']['memcached.service']['state'] == 'running'
+          - ansible_facts['services']['memcached.service']['status'] == 'enabled'
+        fail_msg: Memcached must be running and enabled.
+        success_msg: Memcached is running and enabled.
+
+    - name: Check that a memcached process is running
+      ansible.builtin.command:
+        argv:
+          - ps
+          - aux
+      changed_when: false
+      register: item_memcached_process
+
+    - name: Assert that a memcached process is running
+      ansible.builtin.assert:
+        that:
+          - item_memcached_process['stdout'] is search('(?:^|\\n)[^\\n]*[m]emcached(?:\\s|$)')
+        fail_msg: A memcached process must be running.
+
+    - name: Check the memcached TCP listener
+      ansible.builtin.command:
+        argv:
+          - ss
+          - -tlnp
+      changed_when: false
+      register: item_memcached_tcp
+
+    - name: Assert that memcached has a TCP listener on port 11211
+      ansible.builtin.assert:
+        that:
+          - item_memcached_tcp['stdout'] is search(':11211\\b')
+        fail_msg: Memcached must listen on TCP port 11211.
+
+    - name: Check the memcached UDP listener
+      ansible.builtin.command:
+        argv:
+          - ss
+          - -lunp
+      changed_when: false
+      register: item_memcached_udp
+
+    - name: Assert that memcached has a UDP listener on port 11211
+      ansible.builtin.assert:
+        that:
+          - item_memcached_udp['stdout'] is search(':11211\\b')
+        fail_msg: Memcached must listen on UDP port 11211.
+
+    - name: Verify the memcached log directory exists
+      ansible.builtin.stat:
+        path: /var/log/memcached
+      register: item_memcached_log_dir
+
+    - name: Assert that the memcached log directory exists
+      ansible.builtin.assert:
+        that:
+          - item_memcached_log_dir['stat']['exists']
+          - item_memcached_log_dir['stat']['isdir']
+        fail_msg: The memcached log directory must exist.
+
+    - name: Verify the memcached runtime directory exists
+      ansible.builtin.stat:
+        path: /var/run/memcached
+      register: item_memcached_run_dir
+
+    - name: Assert that the memcached runtime directory exists
+      ansible.builtin.assert:
+        that:
+          - item_memcached_run_dir['stat']['exists']
+          - item_memcached_run_dir['stat']['isdir']
+        fail_msg: The memcached runtime directory must exist.
+
+    - name: Verify the Redis configuration file exists
+      ansible.builtin.stat:
+        path: /etc/redis/6379.conf
+      register: item_redis_config_stat
+
+    - name: Assert that the Redis configuration file exists
+      ansible.builtin.assert:
+        that:
+          - item_redis_config_stat['stat']['exists']
+          - item_redis_config_stat['stat']['isreg']
+        fail_msg: The Redis configuration file must exist.
+
+    - name: Read the Redis configuration
+      ansible.builtin.slurp:
+        src: /etc/redis/6379.conf
+      register: item_redis_config
+
+    - name: Assert the Redis port and replication directives
+      ansible.builtin.assert:
+        that:
+          - item_redis_config['content'] | b64decode is search('(?m)^port\\s+6379(?:\\s|$)')
+          - item_redis_config['content'] | b64decode is not search(
+              '(?m)^(replica-serve-stale-data|replica-read-only|repl-ping-replica-period|client-output-buffer-limit|replica-priority)'
+            )
+        fail_msg: Redis must use port 6379 and omit the removed replication directives.
+
+    - name: Verify the Redis PID directory exists
+      ansible.builtin.stat:
+        path: /run/redis
+      register: item_redis_pid_dir
+
+    - name: Assert that the Redis PID directory exists
+      ansible.builtin.assert:
+        that:
+          - item_redis_pid_dir['stat']['exists']
+          - item_redis_pid_dir['stat']['isdir']
+        fail_msg: The Redis PID directory must exist.
+
+    - name: Verify the Redis log directory exists
+      ansible.builtin.stat:
+        path: /var/log/redis
+      register: item_redis_log_dir
+
+    - name: Assert that the Redis log directory exists
+      ansible.builtin.assert:
+        that:
+          - item_redis_log_dir['stat']['exists']
+          - item_redis_log_dir['stat']['isdir']
+        fail_msg: The Redis log directory must exist.
+
+    - name: Check that a Redis server process is running
+      ansible.builtin.command:
+        argv:
+          - ps
+          - aux
+      changed_when: false
+      register: item_redis_process
+
+    - name: Assert that a Redis server process is running
+      ansible.builtin.assert:
+        that:
+          - item_redis_process['stdout'] is search('(?:^|\\n)[^\\n]*[r]edis-server(?:\\s|$)')
+        fail_msg: A Redis server process must be running.
+
+    - name: Check the Redis TCP listener
+      ansible.builtin.command:
+        argv:
+          - ss
+          - -tlnp
+      changed_when: false
+      register: item_redis_tcp
+
+    - name: Assert that Redis has a TCP listener on port 6379
+      ansible.builtin.assert:
+        that:
+          - item_redis_tcp['stdout'] is search(':6379\\b')
+        fail_msg: Redis must listen on TCP port 6379.

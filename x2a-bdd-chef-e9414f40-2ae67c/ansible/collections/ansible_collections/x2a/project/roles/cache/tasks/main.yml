@@ -1,0 +1,44 @@
+---
+- name: Validate credential variables
+  ansible.builtin.include_tasks: validate_credentials.yml
+
+- name: Include Memcached configuration
+  ansible.builtin.include_tasks: memcached.yml
+
+- name: Configure Redis cache  # noqa: L038 - external eloy.redis role is required by the existing Redis configuration
+  ansible.builtin.include_role:
+    name: eloy.redis.redis
+  no_log: "{{ cache_secure_logging }}"
+  vars:
+    redis_requirepass: "{{ redis_password }}"
+
+- name: Ensure Redis log directory exists
+  ansible.builtin.file:
+    path: "{{ redis_log_directory }}" # noqa: R114 - path comes from role defaults
+    state: directory
+    owner: redis
+    group: redis
+    mode: "0755"
+    recurse: true
+
+- name: Check whether Redis configuration exists
+  ansible.builtin.stat:
+    path: "{{ redis_config_file }}" # noqa: R114 - path comes from role defaults
+  register: redis_config_stat
+
+- name: Remove Chef-specific replication directives  # noqa: L039 - redis_config_stat is registered by the preceding stat task
+  ansible.builtin.lineinfile:  # noqa: R115 - redis_config_file comes from role defaults and is intentionally cleaned in place
+    path: "{{ redis_config_file }}" # noqa: R114 - path comes from role defaults
+    regexp: ^{{ item_redis_directive }}.*$
+    state: absent
+    create: false
+  loop:
+    - replica-serve-stale-data
+    - replica-read-only
+    - repl-ping-replica-period
+    - client-output-buffer-limit
+    - replica-priority
+  loop_control:
+    loop_var: item_redis_directive
+  when: redis_config_stat.stat.exists
+  no_log: "{{ cache_secure_logging }}"
