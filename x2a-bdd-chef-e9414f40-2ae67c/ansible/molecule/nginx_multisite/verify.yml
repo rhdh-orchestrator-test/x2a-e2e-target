@@ -1,0 +1,339 @@
+---
+# Unsupported pre-flight checks: detailed access/error log and journal contents are
+# diagnostic checks, and certificate validity/key-size details are not asserted here.
+# The secret token content is intentionally not inspected.
+- name: Verify nginx multisite pre-flight expectations
+  hosts: all
+  gather_facts: false
+  tasks:
+    - name: Collect service facts
+      ansible.builtin.service_facts:
+
+    - name: Verify nginx and fail2ban are active
+      ansible.builtin.assert:
+        that:
+          - ansible_facts['services'][item_service + '.service']['state'] == 'running'
+        fail_msg: "A required service is not active."
+        success_msg: "The required service is active."
+      loop:
+        - nginx
+        - fail2ban
+      loop_control:
+        loop_var: item_service
+
+    - name: Check sshd is active
+      ansible.builtin.command:
+        argv:
+          - systemctl
+          - is-active
+          - sshd
+      register: sshd_active_check
+      changed_when: false
+
+    - name: Verify sshd is active
+      ansible.builtin.assert:
+        that:
+          - sshd_active_check['rc'] == 0
+          - sshd_active_check['stdout'] | trim == 'active'
+        fail_msg: "sshd is not active."
+        success_msg: "sshd is active."
+
+    - name: Check nginx and fail2ban are enabled
+      ansible.builtin.command:
+        argv:
+          - systemctl
+          - is-enabled
+          - "{{ item_enabled_service }}"
+      register: enabled_service_checks
+      changed_when: false
+      loop:
+        - nginx
+        - fail2ban
+      loop_control:
+        loop_var: item_enabled_service
+
+    - name: Verify nginx and fail2ban are enabled
+      ansible.builtin.assert:
+        that:
+          - item_enabled_result['rc'] == 0
+          - item_enabled_result['stdout'] | trim == 'enabled'
+        fail_msg: "A required service is not enabled."
+        success_msg: "The required service is enabled."
+      loop: "{{ enabled_service_checks['results'] }}"
+      loop_control:
+        loop_var: item_enabled_result
+
+    - name: Validate nginx configuration
+      ansible.builtin.command:
+        argv:
+          - nginx
+          - -t
+      register: nginx_config_check
+      changed_when: false
+
+    - name: Verify nginx configuration validation succeeds
+      ansible.builtin.assert:
+        that:
+          - nginx_config_check['rc'] == 0
+        fail_msg: "nginx configuration validation failed."
+        success_msg: "nginx configuration validation succeeded."
+
+    - name: Validate sshd configuration
+      ansible.builtin.command:
+        argv:
+          - sshd
+          - -t
+      register: sshd_config_check
+      changed_when: false
+
+    - name: Verify sshd configuration validation succeeds
+      ansible.builtin.assert:
+        that:
+          - sshd_config_check['rc'] == 0
+        fail_msg: "sshd configuration validation failed."
+        success_msg: "sshd configuration validation succeeded."
+
+    - name: Read SSH configuration
+      ansible.builtin.slurp:
+        src: /etc/ssh/sshd_config
+      register: ssh_config_content
+
+    - name: Verify SSH hardening settings
+      ansible.builtin.assert:
+        that:
+          - ssh_config_content['content'] | b64decode is search('(?m)^PermitRootLogin no$')
+          - ssh_config_content['content'] | b64decode is search('(?m)^PasswordAuthentication no$')
+        fail_msg: "The expected SSH hardening settings are missing."
+        success_msg: "The expected SSH hardening settings are present."
+
+    - name: Check UFW status and policy
+      ansible.builtin.command:
+        argv:
+          - ufw
+          - status
+          - verbose
+      register: ufw_status_check
+      changed_when: false
+
+    - name: Verify UFW is active with default incoming deny policy
+      ansible.builtin.assert:
+        that:
+          - ufw_status_check['rc'] == 0
+          - "'Status: active' in ufw_status_check['stdout']"
+          - "'Default: deny (incoming)' in ufw_status_check['stdout']"
+        fail_msg: "UFW is not active with the expected incoming policy."
+        success_msg: "UFW is active with the expected incoming policy."
+
+    - name: Check UFW allowed service ports
+      ansible.builtin.command:
+        argv:
+          - ufw
+          - status
+          - numbered
+      register: ufw_rules_check
+      changed_when: false
+
+    - name: Verify SSH HTTP and HTTPS are allowed by UFW
+      ansible.builtin.assert:
+        that:
+          - ufw_rules_check['rc'] == 0
+          - "'22/tcp' in ufw_rules_check['stdout']"
+          - "'80/tcp' in ufw_rules_check['stdout']"
+          - "'443/tcp' in ufw_rules_check['stdout']"
+        fail_msg: "UFW does not show all required allowed ports."
+        success_msg: "UFW shows all required allowed ports."
+
+    - name: Check required listening ports
+      ansible.builtin.command:
+        argv:
+          - ss
+          - -tlnp
+      register: listening_ports_check
+      changed_when: false
+
+    - name: Verify nginx and SSH listening ports
+      ansible.builtin.assert:
+        that:
+          - listening_ports_check['rc'] == 0
+          - listening_ports_check['stdout'] is search(':(22|80|443)\\b')
+        fail_msg: "The required listening ports were not found."
+        success_msg: "The required listening ports were found."
+
+    - name: Check nginx configuration includes all virtual hosts
+      ansible.builtin.command:
+        argv:
+          - nginx
+          - -T
+      register: nginx_dump_check
+      changed_when: false
+
+    - name: Verify all configured virtual hosts appear in nginx configuration
+      ansible.builtin.assert:
+        that:
+          - nginx_dump_check['rc'] == 0
+          - "'ci.cluster.local' in nginx_dump_check['stdout']"
+          - "'status.cluster.local' in nginx_dump_check['stdout']"
+          - "'test.cluster.local' in nginx_dump_check['stdout']"
+        fail_msg: "Not all expected virtual hosts appear in the nginx configuration."
+        success_msg: "All expected virtual hosts appear in the nginx configuration."
+
+    - name: Check HTTP redirects for each virtual host
+      ansible.builtin.uri:
+        url: http://127.0.0.1/
+        headers:
+          Host: "{{ item_http_site }}"
+        follow_redirects: none
+        return_content: false
+        status_code: 301
+      register: http_redirect_checks
+      loop:
+        - ci.cluster.local
+        - status.cluster.local
+        - test.cluster.local
+      loop_control:
+        loop_var: item_http_site
+
+    - name: Check HTTPS responses for each virtual host
+      ansible.builtin.uri:
+        url: https://127.0.0.1/
+        headers:
+          Host: "{{ item_https_site }}"
+        validate_certs: false
+        return_content: false
+        status_code: 200
+      register: https_response_checks
+      loop:
+        - ci.cluster.local
+        - status.cluster.local
+        - test.cluster.local
+      loop_control:
+        loop_var: item_https_site
+
+    - name: Check required virtual host files and links
+      ansible.builtin.stat:
+        path: "{{ item_vhost_path }}"
+      register: vhost_path_checks
+      loop:
+        - /var/www/ci.cluster.local
+        - /var/www/ci.cluster.local/index.html
+        - /etc/ssl/certs/ci.cluster.local.crt
+        - /etc/ssl/private/ci.cluster.local.key
+        - /etc/nginx/sites-enabled/ci.cluster.local
+        - /var/www/status.cluster.local
+        - /var/www/status.cluster.local/index.html
+        - /etc/ssl/certs/status.cluster.local.crt
+        - /etc/ssl/private/status.cluster.local.key
+        - /etc/nginx/sites-enabled/status.cluster.local
+        - /var/www/test.cluster.local
+        - /var/www/test.cluster.local/index.html
+        - /etc/ssl/certs/test.cluster.local.crt
+        - /etc/ssl/private/test.cluster.local.key
+        - /etc/nginx/sites-enabled/test.cluster.local
+      loop_control:
+        loop_var: item_vhost_path
+
+    - name: Verify required virtual host files and links exist
+      ansible.builtin.assert:
+        that:
+          - item_vhost_result['stat']['exists']
+        fail_msg: "A required virtual host path is missing."
+        success_msg: "The required virtual host path exists."
+      loop: "{{ vhost_path_checks['results'] }}"
+      loop_control:
+        loop_var: item_vhost_result
+
+    - name: Verify enabled virtual host paths are symbolic links
+      ansible.builtin.assert:
+        that:
+          - item_link_result['stat']['islnk'] | default(false)
+        fail_msg: "An expected enabled virtual host link is missing."
+        success_msg: "The expected enabled virtual host link exists."
+      loop: "{{ vhost_path_checks['results'][4::5] }}"
+      loop_control:
+        loop_var: item_link_result
+
+    - name: Verify the default nginx site is absent
+      ansible.builtin.stat:
+        path: /etc/nginx/sites-enabled/default
+      register: default_site_check
+
+    - name: Assert the default nginx site is absent
+      ansible.builtin.assert:
+        that:
+          - not default_site_check['stat']['exists']
+        fail_msg: "The default nginx site is present."
+        success_msg: "The default nginx site is absent."
+
+    - name: Check protected site token file metadata without reading content
+      ansible.builtin.stat:
+        path: /etc/nginx/secrets/site_token
+      register: site_token_check
+
+    - name: Verify protected non-empty site token file
+      ansible.builtin.assert:
+        that:
+          - site_token_check['stat']['exists']
+          - site_token_check['stat']['size'] | int > 0
+          - site_token_check['stat']['pw_name'] == 'root'
+          - site_token_check['stat']['gr_name'] == 'root'
+          - site_token_check['stat']['mode'] == '0600'
+        fail_msg: "The site token file does not have the expected protected metadata."
+        success_msg: "The site token file has the expected protected metadata."
+
+    - name: Check kernel security settings
+      ansible.builtin.command:
+        argv:
+          - sysctl
+          - "{{ item_sysctl_key }}"
+      register: sysctl_checks
+      changed_when: false
+      loop:
+        - net.ipv4.conf.all.rp_filter
+        - net.ipv4.conf.all.accept_redirects
+        - net.ipv6.conf.all.disable_ipv6
+        - net.ipv4.tcp_syncookies
+      loop_control:
+        loop_var: item_sysctl_key
+
+    - name: Verify kernel security settings
+      ansible.builtin.assert:
+        that:
+          - item_sysctl_result['rc'] == 0
+          - item_sysctl_result['stdout'] | trim == item_sysctl_result['item'] + ' = ' + item_sysctl_expected[item_sysctl_result['item']]
+        fail_msg: "A required kernel security setting has an unexpected value."
+        success_msg: "The required kernel security setting has the expected value."
+      loop: "{{ sysctl_checks['results'] }}"
+      loop_control:
+        loop_var: item_sysctl_result
+      vars:
+        item_sysctl_expected:
+          net.ipv4.conf.all.rp_filter: '1'
+          net.ipv4.conf.all.accept_redirects: '0'
+          net.ipv6.conf.all.disable_ipv6: '1'
+          net.ipv4.tcp_syncookies: '1'
+
+    - name: Check configured fail2ban jails
+      ansible.builtin.command:
+        argv:
+          - fail2ban-client
+          - status
+          - "{{ item_jail }}"
+      register: fail2ban_jail_checks
+      changed_when: false
+      loop:
+        - sshd
+        - nginx-http-auth
+        - nginx-limit-req
+        - nginx-botsearch
+      loop_control:
+        loop_var: item_jail
+
+    - name: Verify configured fail2ban jails are loaded
+      ansible.builtin.assert:
+        that:
+          - item_jail_result['rc'] == 0
+        fail_msg: "A required fail2ban jail is not loaded."
+        success_msg: "The required fail2ban jail is loaded."
+      loop: "{{ fail2ban_jail_checks['results'] }}"
+      loop_control:
+        loop_var: item_jail_result
