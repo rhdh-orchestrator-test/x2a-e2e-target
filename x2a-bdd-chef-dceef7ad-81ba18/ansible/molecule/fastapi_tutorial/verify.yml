@@ -1,0 +1,260 @@
+# Unsupported pre-flight checks: git remote/branch values, .env metadata/content, systemd unit
+# content and validation, PostgreSQL schema listing, and diagnostic logs have no explicit
+# expected outcome here; database authentication requires a secret and is not performed.
+---
+- name: Verify FastAPI tutorial deployment
+  hosts: all
+  gather_facts: true
+  tasks:
+    - name: Check python3 executable is available
+      ansible.builtin.command:
+        argv:
+          - command
+          - -v
+          - python3
+      register: item_python3_executable
+      changed_when: false
+
+    - name: Assert python3 executable is available
+      ansible.builtin.assert:
+        that:
+          - item_python3_executable.rc == 0
+        fail_msg: "python3 executable is not available"
+
+    - name: Check git executable is available
+      ansible.builtin.command:
+        argv:
+          - command
+          - -v
+          - git
+      register: item_git_executable
+      changed_when: false
+
+    - name: Assert git executable is available
+      ansible.builtin.assert:
+        that:
+          - item_git_executable.rc == 0
+        fail_msg: "git executable is not available"
+
+    - name: Check psql executable is available
+      ansible.builtin.command:
+        argv:
+          - command
+          - -v
+          - psql
+      register: item_psql_executable
+      changed_when: false
+
+    - name: Assert psql executable is available
+      ansible.builtin.assert:
+        that:
+          - item_psql_executable.rc == 0
+        fail_msg: "psql executable is not available"
+
+    - name: Gather service facts
+      ansible.builtin.service_facts:
+
+    - name: Assert PostgreSQL service is enabled and active
+      ansible.builtin.assert:
+        that:
+          - "'postgresql.service' in ansible_facts.services"
+          - ansible_facts.services['postgresql.service']['state'] == 'running'
+          - ansible_facts.services['postgresql.service']['status'] == 'enabled'
+        fail_msg: "PostgreSQL service is not enabled and active"
+
+    - name: Check application directory exists
+      ansible.builtin.stat:
+        path: /opt/fastapi-tutorial
+      register: item_application_directory
+
+    - name: Assert application directory exists
+      ansible.builtin.assert:
+        that:
+          - item_application_directory.stat.exists
+          - item_application_directory.stat.isdir
+        fail_msg: "The FastAPI application directory is missing"
+
+    - name: Check application requirements file exists
+      ansible.builtin.stat:
+        path: /opt/fastapi-tutorial/requirements.txt
+      register: item_requirements_file
+
+    - name: Assert application requirements file exists
+      ansible.builtin.assert:
+        that:
+          - item_requirements_file.stat.exists
+          - item_requirements_file.stat.isreg
+        fail_msg: "The application requirements file is missing"
+
+    - name: Check virtual environment Python executable
+      ansible.builtin.stat:
+        path: /opt/fastapi-tutorial/venv/bin/python
+      register: item_venv_python
+
+    - name: Assert virtual environment Python is executable
+      ansible.builtin.assert:
+        that:
+          - item_venv_python.stat.exists
+          - item_venv_python.stat.executable
+        fail_msg: "The virtual environment Python executable is missing"
+
+    - name: Check virtual environment pip executable
+      ansible.builtin.stat:
+        path: /opt/fastapi-tutorial/venv/bin/pip
+      register: item_venv_pip
+
+    - name: Assert virtual environment pip is executable
+      ansible.builtin.assert:
+        that:
+          - item_venv_pip.stat.exists
+          - item_venv_pip.stat.executable
+        fail_msg: "The virtual environment pip executable is missing"
+
+    - name: Check virtual environment uvicorn executable
+      ansible.builtin.stat:
+        path: /opt/fastapi-tutorial/venv/bin/uvicorn
+      register: item_venv_uvicorn
+
+    - name: Assert virtual environment uvicorn is executable
+      ansible.builtin.assert:
+        that:
+          - item_venv_uvicorn.stat.exists
+          - item_venv_uvicorn.stat.executable
+        fail_msg: "The virtual environment uvicorn executable is missing"
+
+    - name: Check installed Python dependencies
+      ansible.builtin.command:
+        argv:
+          - /opt/fastapi-tutorial/venv/bin/pip
+          - check
+      register: item_pip_check
+      changed_when: false
+
+    - name: Assert Python dependencies pass pip check
+      ansible.builtin.assert:
+        that:
+          - item_pip_check.rc == 0
+        fail_msg: "Python dependency validation failed"
+
+    - name: Check virtual environment Python version
+      ansible.builtin.command:
+        argv:
+          - /opt/fastapi-tutorial/venv/bin/python
+          - --version
+      register: item_python_version
+      changed_when: false
+
+    - name: Assert virtual environment Python reports a version
+      ansible.builtin.assert:
+        that:
+          - item_python_version.rc == 0
+          - item_python_version.stdout | length > 0 or item_python_version.stderr | length > 0
+        fail_msg: "The virtual environment Python version check failed"
+
+    - name: Check PostgreSQL role exists
+      become: true
+      become_user: postgres
+      ansible.builtin.command:
+        argv:
+          - psql
+          - -tAc
+          - SELECT rolname FROM pg_roles WHERE rolname = 'fastapi';
+      register: item_fastapi_role
+      changed_when: false
+
+    - name: Assert PostgreSQL role exists
+      ansible.builtin.assert:
+        that:
+          - item_fastapi_role.rc == 0
+          - item_fastapi_role.stdout | trim == 'fastapi'
+        fail_msg: "The fastapi PostgreSQL role is missing"
+
+    - name: Check PostgreSQL database owner
+      become: true
+      become_user: postgres
+      ansible.builtin.command:
+        argv:
+          - psql
+          - -tAc
+          - SELECT datname, pg_catalog.pg_get_userbyid(datdba) FROM pg_database WHERE datname = 'fastapi_db';
+      register: item_fastapi_database
+      changed_when: false
+
+    - name: Assert PostgreSQL database is owned by fastapi
+      ansible.builtin.assert:
+        that:
+          - item_fastapi_database.rc == 0
+          - item_fastapi_database.stdout | trim == 'fastapi_db|fastapi'
+        fail_msg: "The fastapi_db database or its owner is incorrect"
+
+    - name: Check fastapi database CONNECT privilege
+      become: true
+      become_user: postgres
+      ansible.builtin.command:
+        argv:
+          - psql
+          - -d
+          - fastapi_db
+          - -tAc
+          - SELECT has_database_privilege('fastapi', 'fastapi_db', 'CONNECT');
+      register: item_fastapi_connect
+      changed_when: false
+
+    - name: Assert fastapi has database CONNECT privilege
+      ansible.builtin.assert:
+        that:
+          - item_fastapi_connect.rc == 0
+          - item_fastapi_connect.stdout | trim == 't'
+        fail_msg: "The fastapi role lacks CONNECT privilege on fastapi_db"
+
+    - name: Check PostgreSQL is listening on port 5432
+      ansible.builtin.wait_for:
+        host: 127.0.0.1
+        port: 5432
+        state: started
+        timeout: 5
+
+    - name: Assert FastAPI service is enabled and active
+      ansible.builtin.assert:
+        that:
+          - "'fastapi-tutorial.service' in ansible_facts.services"
+          - ansible_facts.services['fastapi-tutorial.service']['state'] == 'running'
+          - ansible_facts.services['fastapi-tutorial.service']['status'] == 'enabled'
+        fail_msg: "The fastapi-tutorial service is not enabled and active"
+
+    - name: Check FastAPI service process
+      ansible.builtin.command:
+        argv:
+          - pgrep
+          - -af
+          - /opt/fastapi-tutorial/venv/bin/uvicorn
+      register: item_uvicorn_process
+      changed_when: false
+
+    - name: Assert Uvicorn runs from the application virtual environment
+      ansible.builtin.assert:
+        that:
+          - item_uvicorn_process.rc == 0
+          - "'/opt/fastapi-tutorial/venv/bin/uvicorn' in item_uvicorn_process.stdout"
+        fail_msg: "Uvicorn is not running from the application virtual environment"
+
+    - name: Check FastAPI TCP port
+      ansible.builtin.wait_for:
+        host: 127.0.0.1
+        port: 8000
+        state: started
+        timeout: 10
+
+    - name: Check FastAPI HTTP endpoint
+      ansible.builtin.uri:
+        url: http://127.0.0.1:8000/
+        method: GET
+        status_code: 200
+        return_content: false
+      register: item_fastapi_http
+
+    - name: Assert FastAPI HTTP request succeeds
+      ansible.builtin.assert:
+        that:
+          - item_fastapi_http.status == 200
+        fail_msg: "The FastAPI HTTP endpoint did not return success"

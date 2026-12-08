@@ -1,0 +1,47 @@
+---
+# argument spec file for x2a.project.fastapi_tutorial
+argument_specs:
+  main:
+    short_description: Deploy the FastAPI tutorial application and PostgreSQL database.
+    options:
+      fastapi_app_path:
+        type: str
+        description: Filesystem path where the FastAPI application is checked out.
+        default: /opt/fastapi-tutorial
+      fastapi_repository:
+        type: str
+        description: Git repository containing the FastAPI application.
+        default: https://github.com/x2a/fastapi-tutorial.git
+      fastapi_revision:
+        type: str
+        description: Git revision to check out.
+        default: main
+      fastapi_virtualenv_path:
+        type: str
+        description: Path to the Python virtual environment.
+        default: "{{ fastapi_app_path }}/venv"
+      fastapi_postgresql_service:
+        type: str
+        description: PostgreSQL service name.
+        default: postgresql
+      fastapi_systemd_unit_path:
+        type: str
+        description: Path for the FastAPI systemd unit file.
+        default: /etc/systemd/system/fastapi-tutorial.service
+      fastapi_service_name:
+        type: str
+        description: FastAPI systemd service name.
+        default: fastapi-tutorial.service
+      fastapi_tutorial_secure_logging:
+        type: bool
+        description: Whether tasks containing credentials suppress logging.
+        default: true
+      fastapi_tutorial_my_variable:
+        type: str
+        description: A simple string argument for demonstration.
+        default: default_value
+      fastapi_db_password:
+        type: str
+        description: Password supplied by AAP for the application PostgreSQL role.
+        required: false
+        no_log: true
