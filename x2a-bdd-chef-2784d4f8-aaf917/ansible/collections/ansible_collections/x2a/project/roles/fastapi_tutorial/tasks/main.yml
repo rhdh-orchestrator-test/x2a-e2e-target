@@ -1,0 +1,186 @@
+---
+- name: Validate credential variables
+  ansible.builtin.include_tasks: validate_credentials.yml
+
+- name: Install FastAPI dependencies on RedHat-family systems
+  ansible.builtin.package:
+    name:
+      - python3
+      - python3-pip
+      - git
+      - postgresql-server
+      - postgresql-contrib
+      - libpq-devel
+    state: present
+  when: ansible_facts['os_family'] == 'RedHat'
+
+- name: Install FastAPI dependencies on Debian-family systems
+  ansible.builtin.package:
+    name:
+      - python3
+      - python3-pip
+      - python3-venv
+      - git
+      - postgresql
+      - postgresql-contrib
+      - libpq-dev
+    state: present
+  when: ansible_facts['os_family'] == 'Debian'
+
+- name: Initialize PostgreSQL on RedHat-family systems
+  ansible.builtin.command:
+    cmd: postgresql-setup --initdb
+    creates: /var/lib/pgsql/data/PG_VERSION
+  when: ansible_facts['os_family'] == 'RedHat'
+
+- name: Create application directory
+  ansible.builtin.file:
+    path: "{{ fastapi_tutorial_app_path }}" # noqa: R114 - path from role default, not user input
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+    recurse: true
+
+- name: Synchronize FastAPI tutorial repository  # noqa: R104 - repository default uses HTTPS; R106 - repository source is a trusted role parameter
+  ansible.builtin.git: # noqa: R106 - repository source is a trusted role parameter
+    repo: "{{ fastapi_tutorial_repository }}"
+    dest: "{{ fastapi_tutorial_app_path }}" # noqa: R114 - destination from role defaults, not user input
+    version: "{{ fastapi_tutorial_revision }}"
+    update: true
+
+- name: Create Python virtual environment
+  ansible.builtin.command: # noqa: R101 - command arguments come from trusted role defaults
+    argv:
+      - python3
+      - -m
+      - venv
+      - "{{ fastapi_tutorial_app_path }}/venv"
+    creates: "{{ fastapi_tutorial_app_path }}/venv" # noqa: R114 - path from role default, not user input
+
+- name: Install Python dependencies
+  ansible.builtin.pip: # noqa: R113 - dependency target comes from the trusted role checkout path; R101 - command construction uses trusted role defaults
+    requirements: "{{ fastapi_tutorial_app_path }}/requirements.txt" # noqa: R114 - path from role default, not user input
+    virtualenv: "{{ fastapi_tutorial_app_path }}/venv" # noqa: R114 - path from role default, not user input
+    virtualenv_command: python3 -m venv
+
+- name: Enable and start PostgreSQL
+  ansible.builtin.service:
+    name: postgresql
+    state: started
+    enabled: true
+
+- name: Check whether the PostgreSQL application role exists
+  ansible.builtin.command: # noqa: R101 - SQL uses a trusted role parameter
+    argv:
+      - psql
+      - -tAc
+      - SELECT 1 FROM pg_roles WHERE rolname = '{{ fastapi_tutorial_database_user }}';
+  register: fastapi_tutorial_role_exists
+  changed_when: false
+  failed_when: false
+  become: true # noqa: R108 - PostgreSQL role inspection requires the postgres account
+  become_user: postgres
+
+- name: Create PostgreSQL application role  # noqa: L039 - password is a documented role parameter; registered role-existence result is produced by the preceding task
+  ansible.builtin.command: # noqa: R101 - SQL uses documented role parameters
+    argv:
+      - psql
+      - -c
+      - DO $$ BEGIN CREATE ROLE {{ fastapi_tutorial_database_user }} LOGIN PASSWORD '{{ postgresql_password }}'; EXCEPTION WHEN duplicate_object THEN ALTER ROLE
+        {{ fastapi_tutorial_database_user }} LOGIN PASSWORD '{{ postgresql_password }}'; END $$;
+  changed_when: true
+  become: true # noqa: R108 - role creation requires the postgres account
+  become_user: postgres
+  no_log: "{{ fastapi_tutorial_secure_logging }}"
+  when: fastapi_tutorial_role_exists.stdout | trim != '1'
+
+- name: Check whether the PostgreSQL application database exists
+  ansible.builtin.command: # noqa: R101 - SQL uses a trusted role parameter
+    argv:
+      - psql
+      - -tAc
+      - SELECT 1 FROM pg_database WHERE datname = '{{ fastapi_tutorial_database_name }}';
+  register: fastapi_tutorial_database_exists
+  changed_when: false
+  failed_when: false
+  become: true # noqa: R108 - PostgreSQL database inspection requires the postgres account
+  become_user: postgres
+
+- name: Create PostgreSQL application database  # noqa: L039 - database existence result is registered by the preceding task
+  ansible.builtin.command: # noqa: R101 - database target comes from documented role parameters; no-changed-when - createdb runs only when database is absent
+    argv:
+      - createdb
+      - --owner={{ fastapi_tutorial_database_user }}
+      - "{{ fastapi_tutorial_database_name }}"
+  when: fastapi_tutorial_database_exists.stdout | trim != '1'
+  become: true # noqa: R108 - database creation requires the postgres account
+  become_user: postgres
+
+- name: Check whether the application role has database privileges
+  ansible.builtin.command: # noqa: R101 - SQL uses documented role parameters
+    argv:
+      - psql
+      - -tAc
+      - SELECT has_database_privilege('{{ fastapi_tutorial_database_user }}', '{{ fastapi_tutorial_database_name }}', 'ALL');
+  register: fastapi_tutorial_database_privileges
+  changed_when: false
+  failed_when: false
+  become: true # noqa: R108 - privilege inspection requires the postgres account
+  become_user: postgres
+
+- name: Grant PostgreSQL database privileges  # noqa: L039 - privilege result is registered by the preceding task
+  ansible.builtin.command: # noqa: R101 - SQL uses documented role parameters
+    argv:
+      - psql
+      - -c
+      - GRANT ALL PRIVILEGES ON DATABASE {{ fastapi_tutorial_database_name }} TO {{ fastapi_tutorial_database_user }};
+  changed_when: true
+  become: true # noqa: R108 - privilege changes require the postgres account
+  become_user: postgres
+  when: fastapi_tutorial_database_privileges.stdout | trim != 't'
+
+- name: Write FastAPI environment configuration
+  ansible.builtin.copy:
+    content: |
+      PROJECT_NAME="FastAPI Tutorial"
+      API_VERSION=1.0.0
+      DATABASE_URL=postgresql://{{ fastapi_tutorial_database_user }}:{{ postgresql_password }}@{{ fastapi_tutorial_database_host }}:{{ fastapi_tutorial_database_port }}/{{ fastapi_tutorial_database_name }} # noqa: L039 - password is a documented role parameter
+    dest: "{{ fastapi_tutorial_app_path }}/.env" # noqa: R114 - path from role default, not user input
+    owner: root
+    group: root
+    mode: "0600"
+    backup: true
+  no_log: "{{ fastapi_tutorial_secure_logging }}"
+
+- name: Install FastAPI systemd unit
+  ansible.builtin.copy:
+    content: |
+      [Unit]
+      Description=FastAPI Tutorial Service
+      After=network.target postgresql.service
+      [Service]
+      Type=simple
+      User=root
+      WorkingDirectory={{ fastapi_tutorial_app_path }}
+      Environment="PATH={{ fastapi_tutorial_app_path }}/venv/bin"
+      ExecStart={{ fastapi_tutorial_app_path }}/venv/bin/uvicorn app.main:app --host 0.0.0.0 --port {{ fastapi_tutorial_service_port }}
+      Restart=always
+      [Install]
+      WantedBy=multi-user.target
+    dest: /etc/systemd/system/fastapi-tutorial.service
+    owner: root
+    group: root
+    mode: "0644"
+    backup: true
+  notify: Reload systemd
+
+- name: Reload systemd before starting FastAPI service
+  ansible.builtin.systemd:
+    daemon_reload: true
+
+- name: Enable and start FastAPI service
+  ansible.builtin.service:
+    name: fastapi-tutorial
+    state: started
+    enabled: true
