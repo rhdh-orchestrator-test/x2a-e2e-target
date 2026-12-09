@@ -1,0 +1,44 @@
+---
+- name: Install TLS packages
+  ansible.builtin.package:
+    name:
+      - openssl
+      - ca-certificates
+    state: present
+
+- name: Create ssl-cert group
+  ansible.builtin.group:
+    name: ssl-cert
+    state: present
+
+- name: Create certificate directory
+  ansible.builtin.file:
+    path: /etc/ssl/certs
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+
+- name: Create private key directory
+  ansible.builtin.file:
+    path: /etc/ssl/private
+    state: directory
+    owner: root
+    group: ssl-cert
+    mode: "0710"
+
+- name: Generate self-signed certificates  # noqa: R101 - command paths come from role-defined site data
+  ansible.builtin.shell:
+    cmd: |
+      openssl req -x509 -nodes -days 365 -newkey rsa:2048 \
+        -keyout "{{ item_ssl['value']['key_file'] }}" \
+        -out "{{ item_ssl['value']['cert_file'] }}" \
+        -subj "/C=US/ST=Example/L=Example/O=Example Org/OU=IT/CN={{ item_ssl['key'] }}/emailAddress=admin@example.com"
+      chmod 640 "{{ item_ssl['value']['key_file'] }}"
+      chown root:ssl-cert "{{ item_ssl['value']['key_file'] }}"
+    creates: "{{ item_ssl['value']['cert_file'] }}" # noqa R114 - certificate path from role-defined site data
+  when: item_ssl['value']['ssl_enabled']
+  loop: "{{ nginx_multisite_sites | dict2items }}"
+  loop_control:
+    loop_var: item_ssl
+  notify: Reload nginx

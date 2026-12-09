@@ -1,0 +1,164 @@
+---
+- name: Install security packages
+  ansible.builtin.package:
+    name: fail2ban
+    state: present
+  when: nginx_multisite_fail2ban_enabled | bool
+
+- name: Install UFW
+  ansible.builtin.package:
+    name: ufw
+    state: present
+  when:
+    - nginx_multisite_ufw_enabled | bool
+    - ansible_facts['os_family'] == 'Debian'
+
+- name: Install SSH server
+  ansible.builtin.package:
+    name: openssh-server
+    state: present
+
+- name: Render fail2ban configuration
+  ansible.builtin.template:
+    src: fail2ban.jail.local.j2
+    dest: /etc/fail2ban/jail.local
+    mode: "0644"
+    backup: true
+  when: nginx_multisite_fail2ban_enabled | bool
+  notify: Restart fail2ban
+
+- name: Enable and start fail2ban
+  ansible.builtin.service:
+    name: fail2ban
+    enabled: true
+    state: started
+  when: nginx_multisite_fail2ban_enabled | bool
+
+- name: Configure UFW default deny policy
+  ansible.builtin.command:
+    cmd: ufw --force default deny
+  when:
+    - nginx_multisite_ufw_enabled | bool
+    - ansible_facts['os_family'] == 'Debian'
+  changed_when: true
+  args:
+    creates: /etc/ufw/user.rules
+
+- name: Allow SSH through UFW
+  ansible.builtin.command:
+    cmd: ufw allow ssh
+  when:
+    - nginx_multisite_ufw_enabled | bool
+    - ansible_facts['os_family'] == 'Debian'
+  changed_when: "'Rule added' in (ufw_ssh.stdout | default(''))"
+  register: ufw_ssh
+
+- name: Allow HTTP through UFW
+  ansible.builtin.command:
+    cmd: ufw allow http
+  when:
+    - nginx_multisite_ufw_enabled | bool
+    - ansible_facts['os_family'] == 'Debian'
+  changed_when: "'Rule added' in (ufw_http.stdout | default(''))"
+  register: ufw_http
+
+- name: Allow HTTPS through UFW
+  ansible.builtin.command:
+    cmd: ufw allow https
+  when:
+    - nginx_multisite_ufw_enabled | bool
+    - ansible_facts['os_family'] == 'Debian'
+  changed_when: "'Rule added' in (ufw_https.stdout | default(''))"
+  register: ufw_https
+
+- name: Enable UFW non-interactively
+  ansible.builtin.command:
+    cmd: ufw --force enable
+  when:
+    - nginx_multisite_ufw_enabled | bool
+    - ansible_facts['os_family'] == 'Debian'
+  changed_when: false
+
+- name: Render kernel security configuration
+  ansible.builtin.template:
+    src: sysctl-security.conf.j2
+    dest: /etc/sysctl.d/99-security.conf
+    mode: "0644"
+    backup: true
+  notify: Reload security sysctl
+
+- name: Apply kernel security settings
+  ansible.posix.sysctl:
+    name: "{{ item_sysctl['key'] }}"
+    value: "{{ item_sysctl['value'] }}"
+    sysctl_file: /etc/sysctl.d/99-security.conf
+    state: present
+    reload: true
+    sysctl_set: true
+  loop:
+    - key: net.ipv4.conf.default.rp_filter
+      value: "1"
+    - key: net.ipv4.conf.all.rp_filter
+      value: "1"
+    - key: net.ipv4.conf.all.accept_redirects
+      value: "0"
+    - key: net.ipv6.conf.all.accept_redirects
+      value: "0"
+    - key: net.ipv4.conf.default.accept_redirects
+      value: "0"
+    - key: net.ipv6.conf.default.accept_redirects
+      value: "0"
+    - key: net.ipv4.conf.all.send_redirects
+      value: "0"
+    - key: net.ipv4.conf.default.send_redirects
+      value: "0"
+    - key: net.ipv4.conf.all.accept_source_route
+      value: "0"
+    - key: net.ipv6.conf.all.accept_source_route
+      value: "0"
+    - key: net.ipv4.conf.default.accept_source_route
+      value: "0"
+    - key: net.ipv6.conf.default.accept_source_route
+      value: "0"
+    - key: net.ipv4.conf.all.log_martians
+      value: "1"
+    - key: net.ipv4.conf.default.log_martians
+      value: "1"
+    - key: net.ipv4.icmp_echo_ignore_all
+      value: "1"
+    - key: net.ipv4.icmp_echo_ignore_broadcasts
+      value: "1"
+    - key: net.ipv6.conf.all.disable_ipv6
+      value: "1"
+    - key: net.ipv6.conf.default.disable_ipv6
+      value: "1"
+    - key: net.ipv6.conf.lo.disable_ipv6
+      value: "1"
+    - key: net.ipv4.tcp_syncookies
+      value: "1"
+    - key: net.ipv4.tcp_max_syn_backlog
+      value: "2048"
+    - key: net.ipv4.tcp_synack_retries
+      value: "2"
+    - key: net.ipv4.tcp_syn_retries
+      value: "5"
+  loop_control:
+    loop_var: item_sysctl
+
+- name: Disable SSH root login
+  ansible.builtin.lineinfile:
+    path: /etc/ssh/sshd_config
+    regexp: ^#?PermitRootLogin
+    line: PermitRootLogin no
+    state: present
+  when: nginx_multisite_disable_root_login | bool
+  notify: Restart SSH
+
+- name: Disable SSH password authentication
+  ansible.builtin.lineinfile:
+    path: /etc/ssh/sshd_config
+    regexp: ^#?PasswordAuthentication
+    line: PasswordAuthentication no
+    state: present
+  when: not nginx_multisite_password_authentication | bool
+  notify: Restart SSH
