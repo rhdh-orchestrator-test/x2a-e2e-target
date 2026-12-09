@@ -1,0 +1,175 @@
+---
+# Unsupported pre-flight checks: Memcached UDP binding and exact runtime/config ownership
+# values are distribution-dependent; authenticated Redis PING requires a credential that
+# is not supplied to verification; journal output was diagnostic without a stable result.
+- name: Verify cache services
+  hosts: all
+  gather_facts: true
+  tasks:
+    - name: Gather service facts for Memcached and Redis checks
+      ansible.builtin.service_facts:
+
+    - name: Verify the Memcached service is enabled and active
+      ansible.builtin.assert:
+        that:
+          - "'memcached.service' in ansible_facts['services']"
+          - ansible_facts['services']['memcached.service']['state'] == 'running'
+          - ansible_facts['services']['memcached.service']['status'] == 'enabled'
+        fail_msg: Memcached must be enabled and active.
+
+    - name: Select the Redis service available on the target
+      ansible.builtin.set_fact:
+        cache_redis_service: >-
+          {{ 'redis.service' if 'redis.service' in ansible_facts['services']
+             else 'redis-server.service' }}
+
+    - name: Verify a supported Redis service is enabled and active
+      ansible.builtin.assert:
+        that:
+          - "'redis.service' in ansible_facts['services'] or 'redis-server.service' in ansible_facts['services']"
+          - ansible_facts['services'][cache_redis_service]['state'] == 'running'
+          - ansible_facts['services'][cache_redis_service]['status'] == 'enabled'
+        fail_msg: Redis must have an enabled and active distribution service.
+
+    - name: Verify Memcached TCP endpoint
+      ansible.builtin.wait_for:
+        host: 127.0.0.1
+        port: 11211
+        state: started
+        timeout: 10
+
+    - name: Verify Redis TCP endpoint
+      ansible.builtin.wait_for:
+        host: 127.0.0.1
+        port: 6379
+        state: started
+        timeout: 10
+
+    - name: Verify the Memcached protocol version response
+      ansible.builtin.command:
+        argv:
+          - nc
+          - -w
+          - '2'
+          - 127.0.0.1
+          - '11211'
+        stdin: "version\r\n"
+      register: cache_memcached_version
+      changed_when: false
+      failed_when: false
+
+    - name: Assert Memcached returns a VERSION response
+      ansible.builtin.assert:
+        that:
+          - cache_memcached_version['rc'] == 0
+          - cache_memcached_version['stdout'] is match('(?s)^VERSION')
+        fail_msg: Memcached must return a VERSION response to the version request.
+
+    - name: Check the Memcached configuration file locations
+      ansible.builtin.stat:
+        path: "{{ item_memcached_config }}"
+      loop:
+        - /etc/memcached.conf
+        - /etc/sysconfig/memcached
+      loop_control:
+        loop_var: item_memcached_config
+      register: cache_memcached_config_stats
+
+    - name: Read the available Memcached configuration
+      ansible.builtin.slurp:
+        src: "{{ item_memcached_config['item'] }}"
+      loop: "{{ cache_memcached_config_stats['results'] }}"
+      loop_control:
+        loop_var: item_memcached_config
+      when: item_memcached_config['stat']['exists']
+      register: cache_memcached_config_contents
+
+    - name: Verify the configured Memcached migration values
+      ansible.builtin.assert:
+        that:
+          - cache_memcached_config_stats['results'] | selectattr('stat.exists') | list | length > 0
+          - >-
+            (cache_memcached_config_contents['results'] | map(attribute='content') | map('b64decode')
+            | join('\n')) is search('11211')
+          - >-
+            (cache_memcached_config_contents['results'] | map(attribute='content') | map('b64decode')
+            | join('\n')) is search('64')
+          - >-
+            (cache_memcached_config_contents['results'] | map(attribute='content') | map('b64decode')
+            | join('\n')) is search('1024')
+          - >-
+            (cache_memcached_config_contents['results'] | map(attribute='content') | map('b64decode')
+            | join('\n')) is search('1m')
+          - >-
+            (cache_memcached_config_contents['results'] | map(attribute='content') | map('b64decode')
+            | join('\n')) is search('0\.0\.0\.0')
+        fail_msg: Memcached configuration must contain the migrated port, resource, and listen values.
+
+    - name: Verify the Redis configuration file exists
+      ansible.builtin.stat:
+        path: /etc/redis/6379.conf
+      register: cache_redis_config_stat
+
+    - name: Read the Redis configuration
+      ansible.builtin.slurp:
+        src: /etc/redis/6379.conf
+      when: cache_redis_config_stat['stat']['exists']
+      register: cache_redis_config
+
+    - name: Verify Redis port, authentication, and PID configuration
+      ansible.builtin.assert:
+        that:
+          - cache_redis_config_stat['stat']['exists']
+          - cache_redis_config['content'] | b64decode is search('(?m)^port\\s+6379\\s*$')
+          - cache_redis_config['content'] | b64decode is search('(?m)^requirepass\\s+\\S+')
+          - cache_redis_config['content'] | b64decode is search('(?m)^pidfile\\s+/run/redis')
+        fail_msg: Redis configuration must define port 6379, authentication, and the Redis PID path.
+
+    - name: Verify obsolete Redis directives are absent
+      ansible.builtin.assert:
+        that:
+          - cache_redis_config['content'] | b64decode is not search('(?m)^(replica-serve-stale-data|replica-read-only|repl-ping-replica-period|client-output-buffer-limit|replica-priority)')
+        fail_msg: Obsolete Redis replication directives must be absent.
+
+    - name: Verify the Redis log directory state
+      ansible.builtin.stat:
+        path: /var/log/redis
+      register: cache_redis_log_dir
+
+    - name: Assert Redis log directory ownership and permissions
+      ansible.builtin.assert:
+        that:
+          - cache_redis_log_dir['stat']['exists']
+          - cache_redis_log_dir['stat']['pw_name'] == 'redis'
+          - cache_redis_log_dir['stat']['gr_name'] == 'redis'
+          - cache_redis_log_dir['stat']['mode'] == '0755'
+        fail_msg: Redis log directory must be redis:redis with mode 0755.
+
+    - name: Verify the Redis PID directory exists
+      ansible.builtin.stat:
+        path: /run/redis
+      register: cache_redis_pid_dir
+
+    - name: Assert the Redis PID directory exists
+      ansible.builtin.assert:
+        that:
+          - cache_redis_pid_dir['stat']['exists']
+          - cache_redis_pid_dir['stat']['isdir']
+        fail_msg: Redis PID directory /run/redis must exist.
+
+    - name: Verify unauthenticated Redis access is rejected
+      ansible.builtin.command:
+        argv:
+          - redis-cli
+          - -p
+          - '6379'
+          - PING
+      register: cache_redis_unauthenticated_ping
+      changed_when: false
+      failed_when: false
+
+    - name: Assert Redis rejects unauthenticated access
+      ansible.builtin.assert:
+        that:
+          - cache_redis_unauthenticated_ping['stdout'] is search('NOAUTH|Authentication required|WRONGPASS') or cache_redis_unauthenticated_ping['stderr'] is search('NOAUTH|Authentication required|WRONGPASS')
+        fail_msg: Redis must reject an unauthenticated PING request.
