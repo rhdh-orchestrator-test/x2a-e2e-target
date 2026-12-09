@@ -1,0 +1,89 @@
+---
+- name: Install security packages
+  ansible.builtin.package:
+    name:
+      - fail2ban
+      - ufw
+      - openssh-server
+    state: present
+
+- name: Enable and start fail2ban
+  ansible.builtin.service:
+    name: fail2ban
+    enabled: true
+    state: started
+  when: nginx_multisite_fail2ban_enabled | bool
+
+- name: Deploy fail2ban configuration
+  ansible.builtin.template:
+    src: fail2ban.jail.local.j2
+    dest: /etc/fail2ban/jail.local
+    mode: "0644"
+    backup: true
+  when: nginx_multisite_fail2ban_enabled | bool
+  notify: Restart fail2ban
+
+- name: Set UFW default incoming policy
+  ansible.posix.ufw:
+    direction: incoming
+    default: deny
+  when: nginx_multisite_ufw_enabled | bool
+
+- name: Allow SSH through UFW
+  ansible.posix.ufw:
+    rule: allow
+    name: OpenSSH
+  when: nginx_multisite_ufw_enabled | bool
+
+- name: Allow HTTP through UFW
+  ansible.posix.ufw:
+    rule: allow
+    port: "80"
+    proto: tcp
+  when: nginx_multisite_ufw_enabled | bool
+
+- name: Allow HTTPS through UFW
+  ansible.posix.ufw:
+    rule: allow
+    port: "443"
+    proto: tcp
+  when: nginx_multisite_ufw_enabled | bool
+
+- name: Enable UFW
+  ansible.posix.ufw:
+    state: enabled
+  when: nginx_multisite_ufw_enabled | bool
+
+- name: Check for sysctl configuration directory
+  ansible.builtin.stat:
+    path: /etc/sysctl.d
+  register: nginx_multisite_sysctl_dir
+
+- name: Deploy kernel security configuration
+  ansible.builtin.template:
+    src: sysctl-security.conf.j2
+    dest: /etc/sysctl.d/99-security.conf
+    mode: "0644"
+    backup: true
+  when: nginx_multisite_sysctl_dir.stat.exists and nginx_multisite_sysctl_dir.stat.isdir  # noqa: L039 - registered by the preceding stat task
+  notify: Reload sysctl security settings
+
+- name: Disable root SSH login
+  ansible.builtin.lineinfile:
+    path: /etc/ssh/sshd_config
+    regexp: ^#?PermitRootLogin
+    line: PermitRootLogin no
+    create: false
+    backup: true
+  when: nginx_multisite_ssh_disable_root | bool
+  notify: Restart SSH
+
+- name: Disable SSH password authentication
+  ansible.builtin.lineinfile:
+    path: /etc/ssh/sshd_config
+    regexp: ^#?PasswordAuthentication
+    line: PasswordAuthentication no
+    create: false
+    backup: true
+  when: not nginx_multisite_ssh_password_auth | bool
+  notify: Restart SSH

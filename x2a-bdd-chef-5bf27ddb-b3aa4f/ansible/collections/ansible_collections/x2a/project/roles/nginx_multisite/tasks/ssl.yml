@@ -1,0 +1,81 @@
+---
+- name: Install SSL packages
+  ansible.builtin.package:
+    name:
+      - openssl
+      - ca-certificates
+    state: present
+
+- name: Create ssl-cert group
+  ansible.builtin.group:
+    name: ssl-cert
+    state: present
+
+- name: Create certificate directory
+  ansible.builtin.file:
+    path: "{{ nginx_multisite_ssl_certificate_path }}" # noqa: R114 - path is a fixed role default
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+
+- name: Create private key directory
+  ansible.builtin.file:
+    path: "{{ nginx_multisite_ssl_private_key_path }}" # noqa: R114 - path is a fixed role default
+    state: directory
+    owner: root
+    group: ssl-cert
+    mode: "0710"
+
+- name: Check site certificate files
+  ansible.builtin.stat:
+    path: "{{ item_ssl_files['value']['cert_file'] }}"
+  register: nginx_multisite_certificate_files
+  loop: "{{ nginx_multisite_sites | dict2items }}"
+  loop_control:
+    loop_var: item_ssl_files
+
+- name: Check site private key files
+  ansible.builtin.stat:
+    path: "{{ item_key_files['value']['key_file'] }}"
+  register: nginx_multisite_key_files
+  loop: "{{ nginx_multisite_sites | dict2items }}"
+  loop_control:
+    loop_var: item_key_files
+
+- name: Generate self-signed certificates  # noqa: L039 - variables are registered by the preceding stat tasks
+  ansible.builtin.command:  # noqa: R101 - openssl arguments come from role-defined site data
+    argv:
+      - openssl
+      - req
+      - -x509
+      - -nodes
+      - -days
+      - "365"
+      - -newkey
+      - rsa:2048
+      - -keyout
+      - "{{ item_ssl['value']['key_file'] }}"
+      - -out
+      - "{{ item_ssl['value']['cert_file'] }}"
+      - -subj
+      - /C=US/ST=Example/L=Example/O=Example Org/OU=IT/CN={{ item_ssl['key'] }}/emailAddress=admin@example.com
+  when: >-
+    not nginx_multisite_certificate_files.results[ansible_loop.index0].stat.exists
+    or not nginx_multisite_key_files.results[ansible_loop.index0].stat.exists
+  loop: "{{ nginx_multisite_sites | dict2items }}"
+  loop_control:
+    loop_var: item_ssl
+  changed_when: true
+  notify: Reload nginx
+
+- name: Set private key ownership and permissions
+  ansible.builtin.file:
+    path: "{{ item_key['value']['key_file'] }}" # noqa: R114 - path from role-defined site data
+    state: file
+    owner: root
+    group: ssl-cert
+    mode: "0640"
+  loop: "{{ nginx_multisite_sites | dict2items }}"
+  loop_control:
+    loop_var: item_key
