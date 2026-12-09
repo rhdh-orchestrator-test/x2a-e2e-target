@@ -1,0 +1,224 @@
+# Unsupported pre-flight checks: exact .env values are not asserted to avoid exposing credentials;
+# service User, journal contents, distribution-specific data directories, and raw socket output require
+# recipe/unit confirmation or are diagnostic-only without a stated expected result.
+---
+- name: Verify fastapi-tutorial
+  hosts: all
+  gather_facts: false
+  tasks:
+    - name: Collect service facts
+      ansible.builtin.service_facts:
+    - name: Assert fastapi-tutorial is enabled and active
+      ansible.builtin.assert:
+        that:
+          - ansible_facts.services['fastapi-tutorial.service']['status'] == 'enabled'
+          - ansible_facts.services['fastapi-tutorial.service']['state'] == 'running'
+        fail_msg: fastapi-tutorial must be enabled and active
+    - name: Assert PostgreSQL is enabled and active
+      ansible.builtin.assert:
+        that:
+          - ansible_facts.services['postgresql.service']['status'] == 'enabled'
+          - ansible_facts.services['postgresql.service']['state'] == 'running'
+        fail_msg: PostgreSQL must be enabled and active
+
+    - name: Read application systemd unit
+      ansible.builtin.slurp:
+        src: /etc/systemd/system/fastapi-tutorial.service
+      register: item_fastapi_unit
+    - name: Assert unit references expected application path, executable, and port
+      ansible.builtin.assert:
+        that:
+          - "'/opt/fastapi-tutorial' in (item_fastapi_unit.content | b64decode)"
+          - "'/opt/fastapi-tutorial/venv/bin/uvicorn' in (item_fastapi_unit.content | b64decode)"
+          - "'8000' in (item_fastapi_unit.content | b64decode)"
+        fail_msg: The unit must reference the expected application path, executable, and port
+
+    - name: Check application directory
+      ansible.builtin.stat:
+        path: /opt/fastapi-tutorial
+      register: item_application_directory
+    - name: Assert application directory exists
+      ansible.builtin.assert:
+        that:
+          - item_application_directory.stat.exists
+          - item_application_directory.stat.isdir
+        fail_msg: The application directory must exist
+    - name: Check virtual environment paths
+      ansible.builtin.stat:
+        path: "{{ item_fastapi_path }}"
+      loop:
+        - /opt/fastapi-tutorial/venv
+        - /opt/fastapi-tutorial/venv/bin/python
+        - /opt/fastapi-tutorial/venv/bin/pip
+        - /opt/fastapi-tutorial/venv/bin/uvicorn
+      loop_control:
+        loop_var: item_fastapi_path
+      register: item_fastapi_environment
+    - name: Assert virtual environment executables exist and are executable
+      ansible.builtin.assert:
+        that:
+          - item_fastapi_environment.results[0].stat.isdir
+          - item_fastapi_environment.results[1].stat.executable
+          - item_fastapi_environment.results[2].stat.executable
+          - item_fastapi_environment.results[3].stat.executable
+        fail_msg: The virtual environment and its executables must exist
+
+    - name: Check requirements file
+      ansible.builtin.stat:
+        path: /opt/fastapi-tutorial/requirements.txt
+      register: item_requirements
+    - name: Assert requirements file exists
+      ansible.builtin.assert:
+        that:
+          - item_requirements.stat.exists
+          - item_requirements.stat.isreg
+        fail_msg: requirements.txt must exist
+
+    - name: Check repository revision  # noqa: no-changed-when - read-only diagnostic command
+      ansible.builtin.command:
+        argv:
+          - git
+          - -C
+          - /opt/fastapi-tutorial
+          - branch
+          - --show-current
+      register: item_repository_branch
+      changed_when: false
+    - name: Assert repository is on main revision
+      ansible.builtin.assert:
+        that: item_repository_branch.stdout | trim == 'main'
+        fail_msg: The repository must be on the main revision
+
+    - name: Check Python dependencies  # noqa: no-changed-when - read-only diagnostic command
+      ansible.builtin.command:
+        argv:
+          - /opt/fastapi-tutorial/venv/bin/pip
+          - check
+      register: item_pip_check
+      changed_when: false
+    - name: Assert Python dependencies are consistent
+      ansible.builtin.assert:
+        that: item_pip_check.rc == 0
+        fail_msg: pip check must report no broken dependencies
+
+    - name: Check fastapi PostgreSQL role  # noqa: no-changed-when - read-only diagnostic command
+      ansible.builtin.command:
+        argv:
+          - sudo
+          - -u
+          - postgres
+          - psql
+          - -d
+          - postgres
+          - -tAc
+          - SELECT 1 FROM pg_roles WHERE rolname = 'fastapi'
+      register: item_fastapi_role
+      changed_when: false
+    - name: Assert fastapi PostgreSQL role exists
+      ansible.builtin.assert:
+        that:
+          - item_fastapi_role.rc == 0
+          - item_fastapi_role.stdout | trim == '1'
+        fail_msg: The fastapi PostgreSQL role must exist
+
+    - name: Check fastapi_db and owner  # noqa: no-changed-when - read-only diagnostic command
+      ansible.builtin.command:
+        argv:
+          - sudo
+          - -u
+          - postgres
+          - psql
+          - -d
+          - postgres
+          - -tAc
+          - SELECT 1 FROM pg_database d JOIN pg_roles r ON r.oid = d.datdba WHERE d.datname = 'fastapi_db' AND r.rolname = 'fastapi'
+      register: item_fastapi_database
+      changed_when: false
+    - name: Assert fastapi_db exists and is owned by fastapi
+      ansible.builtin.assert:
+        that:
+          - item_fastapi_database.rc == 0
+          - item_fastapi_database.stdout | trim == '1'
+        fail_msg: fastapi_db must exist and be owned by fastapi
+
+    - name: Check connection to fastapi_db  # noqa: no-changed-when - read-only diagnostic command
+      ansible.builtin.command:
+        argv:
+          - sudo
+          - -u
+          - postgres
+          - psql
+          - -d
+          - fastapi_db
+          - -tAc
+          - SELECT current_database()
+      register: item_fastapi_connection
+      changed_when: false
+    - name: Assert connection to fastapi_db succeeds
+      ansible.builtin.assert:
+        that:
+          - item_fastapi_connection.rc == 0
+          - item_fastapi_connection.stdout | trim == 'fastapi_db'
+        fail_msg: A connection to fastapi_db must succeed
+
+    - name: Check application environment metadata
+      ansible.builtin.stat:
+        path: /opt/fastapi-tutorial/.env
+      register: item_fastapi_env
+    - name: Assert application environment file exists with expected metadata
+      ansible.builtin.assert:
+        that:
+          - item_fastapi_env.stat.exists
+          - item_fastapi_env.stat.isreg
+          - item_fastapi_env.stat.mode == '0644'
+          - item_fastapi_env.stat.pw_name == 'root'
+          - item_fastapi_env.stat.gr_name == 'root'
+        fail_msg: The application environment file must have expected metadata
+    - name: Check application environment keys without exposing credentials  # noqa: no-changed-when - read-only diagnostic command
+      ansible.builtin.command:
+        argv:
+          - grep
+          - -Eq
+          - '^(PROJECT_NAME|API_VERSION|DATABASE_URL)='
+          - /opt/fastapi-tutorial/.env
+      register: item_fastapi_env_keys
+      changed_when: false
+    - name: Assert application environment keys are present
+      ansible.builtin.assert:
+        that: item_fastapi_env_keys.rc == 0
+        fail_msg: The application environment must contain the expected keys
+
+    - name: Verify systemd unit syntax  # noqa: no-changed-when - read-only diagnostic command
+      ansible.builtin.command:
+        argv:
+          - systemd-analyze
+          - verify
+          - /etc/systemd/system/fastapi-tutorial.service
+      register: item_systemd_verify
+      changed_when: false
+    - name: Assert systemd unit syntax is valid
+      ansible.builtin.assert:
+        that: item_systemd_verify.rc == 0
+        fail_msg: The systemd unit must pass systemd-analyze verify
+
+    - name: Wait for FastAPI port
+      ansible.builtin.wait_for:
+        host: 127.0.0.1
+        port: 8000
+        state: started
+        timeout: 10
+    - name: Check uvicorn process path  # noqa: no-changed-when - read-only diagnostic command
+      ansible.builtin.command:
+        argv:
+          - pgrep
+          - -a
+          - -f
+          - /opt/fastapi-tutorial/venv/bin/uvicorn
+      register: item_uvicorn_process
+      changed_when: false
+    - name: Assert uvicorn runs from the application virtual environment
+      ansible.builtin.assert:
+        that:
+          - item_uvicorn_process.rc == 0
+          - "'/opt/fastapi-tutorial/venv/bin/uvicorn' in item_uvicorn_process.stdout"
+        fail_msg: uvicorn must run from the application virtual environment
