@@ -1,0 +1,260 @@
+# Unsupported pre-flight checks: git status has no stated expected result; environment-file
+# ownership/mode has no stated expected values; secret-store connectivity cannot be verified;
+# service status/log diagnostics have no deterministic expected output.
+---
+- name: Verify fastapi-tutorial deployment
+  hosts: all
+  gather_facts: true
+  tasks:
+    - name: Collect installed package facts
+      ansible.builtin.package_facts:
+        manager: auto
+
+    - name: Verify RHEL/Fedora packages
+      ansible.builtin.assert:
+        that:
+          - item_package in ansible_facts['packages']
+        fail_msg: "A required RHEL/Fedora package is missing"
+      loop:
+        - python3
+        - python3-pip
+        - git
+        - postgresql-server
+        - postgresql-contrib
+        - libpq-devel
+      loop_control:
+        loop_var: item_package
+      when: ansible_facts['os_family'] in ['RedHat', 'Fedora']
+
+    - name: Verify non-RHEL/Fedora packages
+      ansible.builtin.assert:
+        that:
+          - item_package in ansible_facts['packages']
+        fail_msg: "A required non-RHEL/Fedora package is missing"
+      loop:
+        - python3
+        - python3-pip
+        - python3-venv
+        - git
+        - postgresql
+        - postgresql-contrib
+        - libpq-dev
+      loop_control:
+        loop_var: item_package
+      when: ansible_facts['os_family'] not in ['RedHat', 'Fedora']
+
+    - name: Verify RHEL/Fedora PostgreSQL initialization marker
+      ansible.builtin.stat:
+        path: /var/lib/pgsql/data/PG_VERSION
+      register: item_pg_version
+      when: ansible_facts['os_family'] in ['RedHat', 'Fedora']
+
+    - name: Assert RHEL/Fedora PostgreSQL is initialized
+      ansible.builtin.assert:
+        that:
+          - item_pg_version['stat']['exists']
+          - item_pg_version['stat']['isreg']
+        fail_msg: "The RHEL/Fedora PostgreSQL data directory marker is missing"
+      when: ansible_facts['os_family'] in ['RedHat', 'Fedora']
+
+    - name: Verify application paths
+      ansible.builtin.stat:
+        path: "{{ item_path }}"
+      register: item_application_path
+      loop:
+        - /opt/fastapi-tutorial
+        - /opt/fastapi-tutorial/requirements.txt
+        - /opt/fastapi-tutorial/venv/bin/python
+        - /opt/fastapi-tutorial/venv/bin/pip
+        - /opt/fastapi-tutorial/venv/bin/uvicorn
+        - /opt/fastapi-tutorial/.env
+        - /etc/systemd/system/fastapi-tutorial.service
+      loop_control:
+        loop_var: item_path
+
+    - name: Assert application paths exist with required types
+      ansible.builtin.assert:
+        that:
+          - item_application_result['stat']['exists']
+          - >-
+            (item_application_result['item'] == '/opt/fastapi-tutorial' and
+            item_application_result['stat']['isdir']) or
+            (item_application_result['item'] != '/opt/fastapi-tutorial' and
+            item_application_result['stat']['isreg'])
+        fail_msg: "A required fastapi-tutorial path is missing or has the wrong type"
+      loop: "{{ item_application_path['results'] }}"
+      loop_control:
+        loop_var: item_application_result
+
+    - name: Assert virtual-environment executables are executable
+      ansible.builtin.assert:
+        that:
+          - item_executable_result['stat']['executable']
+        fail_msg: "A required fastapi-tutorial virtual-environment executable is not executable"
+      loop: "{{ item_application_path['results'][2:5] }}"
+      loop_control:
+        loop_var: item_executable_result
+
+    - name: Read the checked-out repository branch
+      ansible.builtin.command:
+        argv:
+          - git
+          - -C
+          - /opt/fastapi-tutorial
+          - rev-parse
+          - --abbrev-ref
+          - HEAD
+      register: item_branch
+      changed_when: false
+
+    - name: Assert the repository branch is main
+      ansible.builtin.assert:
+        that:
+          - item_branch['stdout'] | trim == 'main'
+        fail_msg: "The fastapi-tutorial repository is not on the expected branch"
+
+    - name: Verify PROJECT_NAME in the environment file
+      ansible.builtin.command:
+        argv:
+          - grep
+          - -Eq
+          - '^PROJECT_NAME="FastAPI Tutorial"$'
+          - /opt/fastapi-tutorial/.env
+      changed_when: false
+
+    - name: Verify API_VERSION in the environment file
+      ansible.builtin.command:
+        argv:
+          - grep
+          - -Eq
+          - '^API_VERSION=1\\.0\\.0$'
+          - /opt/fastapi-tutorial/.env
+      changed_when: false
+
+    - name: Verify the database URL format without printing its credential
+      ansible.builtin.command:
+        argv:
+          - grep
+          - -Eq
+          - '^DATABASE_URL=postgresql://fastapi:.+@localhost/fastapi_db$'
+          - /opt/fastapi-tutorial/.env
+      changed_when: false
+
+    - name: Collect service facts
+      ansible.builtin.service_facts:
+
+    - name: Assert PostgreSQL is enabled and active
+      ansible.builtin.assert:
+        that:
+          - ansible_facts['services']['postgresql.service']['status'] == 'enabled'
+          - ansible_facts['services']['postgresql.service']['state'] == 'running'
+        fail_msg: "The PostgreSQL service is not enabled and active"
+
+    - name: Verify the PostgreSQL role
+      ansible.builtin.command:
+        argv:
+          - runuser
+          - -u
+          - postgres
+          - --
+          - psql
+          - -tAc
+          - SELECT rolname FROM pg_roles WHERE rolname = 'fastapi';
+      register: item_role_query
+      changed_when: false
+
+    - name: Assert the fastapi PostgreSQL role exists
+      ansible.builtin.assert:
+        that:
+          - item_role_query['stdout'] | trim == 'fastapi'
+        fail_msg: "The fastapi PostgreSQL role is missing"
+
+    - name: Verify the PostgreSQL database owner
+      ansible.builtin.command:
+        argv:
+          - runuser
+          - -u
+          - postgres
+          - --
+          - psql
+          - -tAc
+          - SELECT datname, pg_get_userbyid(datdba) FROM pg_database WHERE datname = 'fastapi_db';
+      register: item_database_query
+      changed_when: false
+
+    - name: Assert the database and owner are correct
+      ansible.builtin.assert:
+        that:
+          - item_database_query['stdout'] | trim == 'fastapi_db | fastapi'
+        fail_msg: "The fastapi_db database or owner is incorrect"
+
+    - name: Verify PostgreSQL CONNECT privilege
+      ansible.builtin.command:
+        argv:
+          - runuser
+          - -u
+          - postgres
+          - --
+          - psql
+          - -d
+          - fastapi_db
+          - -tAc
+          - SELECT has_database_privilege('fastapi', 'fastapi_db', 'CONNECT');
+      register: item_privilege_query
+      changed_when: false
+
+    - name: Assert the fastapi role has CONNECT privilege
+      ansible.builtin.assert:
+        that:
+          - item_privilege_query['stdout'] | trim == 't'
+        fail_msg: "The fastapi role does not have CONNECT privilege"
+
+    - name: Validate the FastAPI systemd unit
+      ansible.builtin.command:
+        argv:
+          - systemd-analyze
+          - verify
+          - /etc/systemd/system/fastapi-tutorial.service
+      changed_when: false
+
+    - name: Assert the FastAPI service is enabled and active
+      ansible.builtin.assert:
+        that:
+          - ansible_facts['services']['fastapi-tutorial.service']['status'] == 'enabled'
+          - ansible_facts['services']['fastapi-tutorial.service']['state'] == 'running'
+        fail_msg: "The fastapi-tutorial service is not enabled and active"
+
+    - name: Read FastAPI systemd unit properties
+      ansible.builtin.command:
+        argv:
+          - systemctl
+          - show
+          - fastapi-tutorial
+          - --property=User,WorkingDirectory,ExecStart,Restart,After
+      register: item_unit_properties
+      changed_when: false
+
+    - name: Assert expected FastAPI systemd properties
+      ansible.builtin.assert:
+        that:
+          - item_unit_properties['stdout'] is search('(?m)^User=root$')
+          - item_unit_properties['stdout'] is search('(?m)^WorkingDirectory=/opt/fastapi-tutorial$')
+          - item_unit_properties['stdout'] is search('/opt/fastapi-tutorial/venv/bin/uvicorn')
+          - item_unit_properties['stdout'] is search('--port 8000')
+          - item_unit_properties['stdout'] is search('(?m)^Restart=always$')
+          - item_unit_properties['stdout'] is search('postgresql.service')
+        fail_msg: "The FastAPI systemd unit properties are incorrect"
+
+    - name: Verify the FastAPI endpoint returns an HTTP response
+      ansible.builtin.uri:
+        url: http://localhost:8000/
+        method: GET
+        return_content: false
+        status_code: "{{ range(100, 600) | list }}"
+
+    - name: Verify TCP port 8000 is listening
+      ansible.builtin.wait_for:
+        host: 127.0.0.1
+        port: 8000
+        state: started
+        timeout: 5
