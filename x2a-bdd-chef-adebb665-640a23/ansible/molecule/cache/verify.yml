@@ -1,0 +1,105 @@
+---
+# Unsupported pre-flight checks: source-recipe/dependency files, provider-generated paths,
+# Memcached statistics/configuration values, UDP listener details, process listings,
+# Redis INFO output, password-authenticated PING, logfile contents, journal output,
+# and idempotence hashes require unavailable details, credentials, or have no stated
+# expected result suitable for a safe read-only assertion.
+- name: Verify cache services and resources
+  hosts: all
+  gather_facts: true
+  tasks:
+    - name: Gather service facts for the Memcached and Redis checks
+      ansible.builtin.service_facts:
+
+    - name: Check that the Memcached service is active and enabled
+      ansible.builtin.assert:
+        that:
+          - "'memcached.service' in ansible_facts['services']"
+          - "ansible_facts['services']['memcached.service']['state'] == 'running'"
+          - "ansible_facts['services']['memcached.service']['status'] == 'enabled'"
+        fail_msg: Memcached must be active and enabled.
+
+    - name: Identify Redis service units from the pre-flight service listing
+      ansible.builtin.set_fact:
+        item_redis_services: >-
+          {{ ansible_facts['services'] | dict2items
+             | selectattr('key', 'match', '^(redis|redis-server).*\\.service$') | list }}
+
+    - name: Check that a Redis service on port 6379 is active and enabled
+      ansible.builtin.assert:
+        that:
+          - item_redis_services | length > 0
+          - item_redis_services | selectattr('value.state', 'equalto', 'running') | list | length > 0
+          - item_redis_services | selectattr('value.status', 'equalto', 'enabled') | list | length > 0
+        fail_msg: An enabled and active Redis service must be present.
+
+    - name: Check the Memcached TCP listener
+      ansible.builtin.wait_for:
+        host: 127.0.0.1
+        port: 11211
+        state: started
+        timeout: 2
+
+    - name: Check the Redis TCP listener
+      ansible.builtin.wait_for:
+        host: 127.0.0.1
+        port: 6379
+        state: started
+        timeout: 2
+
+    - name: Inspect the Redis configuration file
+      ansible.builtin.slurp:
+        src: /etc/redis/6379.conf
+      register: item_redis_config
+
+    - name: Check that Redis replication cleanup directives are absent
+      ansible.builtin.assert:
+        that:
+          - >-
+            (item_redis_config['content'] | b64decode) is not search(
+            '(?m)^(replica-serve-stale-data|replica-read-only|repl-ping-replica-period|client-output-buffer-limit|replica-priority)')
+        fail_msg: Redis configuration must not contain the cleaned replication directives.
+
+    - name: Check that the Redis PID directory exists
+      ansible.builtin.stat:
+        path: /run/redis
+      register: item_redis_pid_directory
+
+    - name: Assert that the Redis PID directory exists
+      ansible.builtin.assert:
+        that:
+          - item_redis_pid_directory['stat']['exists']
+          - item_redis_pid_directory['stat']['isdir']
+        fail_msg: The Redis PID directory must exist.
+
+    - name: Check Redis log directory attributes
+      ansible.builtin.stat:
+        path: /var/log/redis
+      register: item_redis_log_directory
+
+    - name: Assert Redis log directory ownership and mode
+      ansible.builtin.assert:
+        that:
+          - item_redis_log_directory['stat']['exists']
+          - item_redis_log_directory['stat']['isdir']
+          - item_redis_log_directory['stat']['pw_name'] == 'redis'
+          - item_redis_log_directory['stat']['gr_name'] == 'redis'
+          - item_redis_log_directory['stat']['mode'] == '0755'
+        fail_msg: Redis log directory must be owned by redis:redis with mode 0755.
+
+    - name: Check that unauthenticated Redis access is rejected
+      ansible.builtin.command:
+        argv:
+          - redis-cli
+          - -p
+          - '6379'
+          - PING
+      register: item_redis_unauthenticated_ping
+      changed_when: false
+      failed_when: false
+
+    - name: Assert that unauthenticated Redis access is rejected
+      ansible.builtin.assert:
+        that:
+          - item_redis_unauthenticated_ping['rc'] != 0
+        fail_msg: Redis must reject an unauthenticated PING.

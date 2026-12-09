@@ -1,0 +1,24 @@
+---
+- name: Install Memcached
+  ansible.builtin.package:
+    name: memcached
+    state: present
+
+- name: Configure Memcached service options  # noqa: L039 - variables come from this role's defaults
+  ansible.builtin.copy:
+    dest: /etc/sysconfig/memcached
+    content: |
+      PORT="{{ memcached_port }}"
+      USER="memcached"
+      MAXCONN="{{ memcached_maxconn }}"
+      CACHESIZE="{{ memcached_memory }}"
+      OPTIONS="-l {{ memcached_listen }} -U {{ memcached_udp_port }} -I {{ memcached_max_object_size }} -R {{ memcached_ulimit }}{% if memcached_threads is not none %} -t {{ memcached_threads }}{% endif %}{% for item_memcached_option in memcached_experimental_options %} {{ item_memcached_option }}{% endfor %}{% for item_memcached_cli in memcached_extra_cli_options %} {{ item_memcached_cli }}{% endfor %}"
+    mode: "0644"
+    backup: true
+  notify: Restart Memcached
+
+- name: Enable and start Memcached
+  ansible.builtin.service:
+    name: memcached
+    enabled: true
+    state: started
