@@ -1,0 +1,56 @@
+---
+argument_specs:
+  main:
+    short_description: Install and configure the FastAPI Tutorial application
+    description:
+      - Installs Python and PostgreSQL dependencies, deploys the FastAPI Tutorial source, provisions its database, and manages its systemd service.
+    options:
+      fastapi_tutorial_app_path:
+        type: str
+        required: false
+        default: /opt/fastapi-tutorial
+        description: Application checkout and runtime directory.
+      fastapi_tutorial_repository:
+        type: str
+        required: false
+        default: https://github.com/dibanez/fastapi_tutorial.git
+        description: Git repository containing the application.
+      fastapi_tutorial_revision:
+        type: str
+        required: false
+        default: main
+        description: Git revision to deploy.
+      fastapi_tutorial_service_port:
+        type: int
+        required: false
+        default: 8000
+        description: TCP port used by the FastAPI service.
+      fastapi_tutorial_secure_logging:
+        type: bool
+        required: false
+        default: true
+        description: Hide PostgreSQL password handling task output.
+      fastapi_tutorial_postgresql_role:
+        type: str
+        required: false
+        default: fastapi
+        description: PostgreSQL application role name.
+      fastapi_tutorial_postgresql_database:
+        type: str
+        required: false
+        default: fastapi_db
+        description: PostgreSQL application database name.
+      fastapi_tutorial_postgresql_host:
+        type: str
+        required: false
+        default: localhost
+        description: PostgreSQL host used in the application connection URL.
+      fastapi_tutorial_postgresql_port:
+        type: int
+        required: false
+        default: 5432
+        description: PostgreSQL port.
+      password:
+        type: str
+        required: true
+        description: AAP-injected PostgreSQL application password, required to provision the database role and application connection URL.
