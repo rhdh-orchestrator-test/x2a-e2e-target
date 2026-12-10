@@ -1,0 +1,144 @@
+---
+# Unsupported pre-flight checks: authenticated redis-cli checks require the secret;
+# Memcached version probing requires a network client/input pipeline; service journal
+# inspection and platform-specific Memcached configuration paths are not deterministic;
+# configuration-change-only restart behavior cannot be established by a static verify play.
+- name: Verify cache services
+  hosts: all
+  gather_facts: false
+  tasks:
+    - name: Gather service facts for Memcached and Redis checks
+      ansible.builtin.service_facts:
+
+    - name: Verify Memcached is active and enabled
+      ansible.builtin.assert:
+        that:
+          - "'memcached.service' in ansible_facts['services']"
+          - "ansible_facts['services']['memcached.service']['state'] == 'running'"
+          - "ansible_facts['services']['memcached.service']['status'] == 'enabled'"
+        fail_msg: Memcached must be active and enabled.
+
+    - name: Verify Redis service is active and enabled
+      ansible.builtin.assert:
+        that:
+          - >-
+            ('redis.service' in ansible_facts['services'] and
+            ansible_facts['services']['redis.service']['state'] == 'running' and
+            ansible_facts['services']['redis.service']['status'] == 'enabled') or
+            ('redis-server.service' in ansible_facts['services'] and
+            ansible_facts['services']['redis-server.service']['state'] == 'running' and
+            ansible_facts['services']['redis-server.service']['status'] == 'enabled')
+        fail_msg: A Redis service must be active and enabled.
+
+    - name: Verify Memcached TCP port 11211 is listening
+      ansible.builtin.wait_for:
+        host: 127.0.0.1
+        port: 11211
+        state: started
+        timeout: 5
+
+    - name: Verify Redis TCP port 6379 is listening
+      ansible.builtin.wait_for:
+        host: 127.0.0.1
+        port: 6379
+        state: started
+        timeout: 5
+
+    - name: Inspect listening sockets for Memcached TCP and UDP bindings
+      ansible.builtin.command:
+        argv:
+          - ss
+          - -ltnup
+      register: item_cache_socket_check
+      changed_when: false
+
+    - name: Verify Memcached TCP and UDP ports are bound on all addresses
+      ansible.builtin.assert:
+        that:
+          - item_cache_socket_check.stdout is search('0\\.0\\.0\\.0:11211')
+          - item_cache_socket_check.stdout is search('udp.*0\\.0\\.0\\.0:11211|0\\.0\\.0\\.0:11211.*udp')
+        fail_msg: Memcached must bind TCP and UDP port 11211 on 0.0.0.0.
+
+    - name: Inspect the explicit Memcached configuration path when present
+      ansible.builtin.stat:
+        path: /etc/memcached.conf
+      register: item_cache_memcached_config
+
+    - name: Read the explicit Memcached configuration when present
+      ansible.builtin.slurp:
+        src: /etc/memcached.conf
+      register: item_cache_memcached_config_content
+      when: item_cache_memcached_config.stat.exists
+
+    - name: Verify Memcached memory and connection limits when the known config exists
+      ansible.builtin.assert:
+        that:
+          - item_cache_memcached_config_content.content | b64decode is search('(?m)(^|\\s)-m\\s+64(?:\\s|$)')
+          - item_cache_memcached_config_content.content | b64decode is search('(?m)(^|\\s)-c\\s+1024(?:\\s|$)')
+        fail_msg: The explicit Memcached configuration must set 64 MB and 1024 connections.
+      when: item_cache_memcached_config.stat.exists
+
+    - name: Verify Memcached log path exists
+      ansible.builtin.stat:
+        path: /var/log/memcached
+      register: item_cache_memcached_log
+
+    - name: Assert Memcached log path is a directory
+      ansible.builtin.assert:
+        that:
+          - item_cache_memcached_log.stat.exists
+          - item_cache_memcached_log.stat.isdir
+        fail_msg: The Memcached log path must exist as a directory.
+
+    - name: Verify Redis configuration file exists
+      ansible.builtin.stat:
+        path: /etc/redis/6379.conf
+      register: item_cache_redis_config
+
+    - name: Assert Redis configuration file exists
+      ansible.builtin.assert:
+        that:
+          - item_cache_redis_config.stat.exists
+          - item_cache_redis_config.stat.isreg
+        fail_msg: Redis configuration /etc/redis/6379.conf must exist.
+
+    - name: Read Redis configuration
+      ansible.builtin.slurp:
+        src: /etc/redis/6379.conf
+      register: item_cache_redis_config_content
+
+    - name: Verify Redis port, authentication, PID directory, and removed directives
+      ansible.builtin.assert:
+        that:
+          - item_cache_redis_config_content.content | b64decode is search('(?m)^port\\s+6379\\s*$')
+          - item_cache_redis_config_content.content | b64decode is search('(?m)^requirepass\\s+\\S+')
+          - item_cache_redis_config_content.content | b64decode is search('(?m)^pidfile\\s+/run/redis(?:/|\\s|$)')
+          - item_cache_redis_config_content.content | b64decode is not search('(?m)^(replica-serve-stale-data|replica-read-only|repl-ping-replica-period|client-output-buffer-limit|replica-priority)(?:\\s|$)')
+        fail_msg: Redis configuration does not satisfy the required explicit checks.
+
+    - name: Verify Redis PID directory exists
+      ansible.builtin.stat:
+        path: /run/redis
+      register: item_cache_redis_pid_dir
+
+    - name: Assert Redis PID directory is present
+      ansible.builtin.assert:
+        that:
+          - item_cache_redis_pid_dir.stat.exists
+          - item_cache_redis_pid_dir.stat.isdir
+        fail_msg: Redis PID directory /run/redis must exist.
+
+    - name: Verify Redis log directory ownership and mode
+      ansible.builtin.stat:
+        path: /var/log/redis
+      register: item_cache_redis_log_dir
+
+    - name: Assert Redis log directory has the expected ownership and mode
+      ansible.builtin.assert:
+        that:
+          - item_cache_redis_log_dir.stat.exists
+          - item_cache_redis_log_dir.stat.isdir
+          - item_cache_redis_log_dir.stat.pw_name == 'redis'
+          - item_cache_redis_log_dir.stat.gr_name == 'redis'
+          - item_cache_redis_log_dir.stat.mode == '0755'
+        fail_msg: Redis log directory must be redis:redis with mode 0755.
