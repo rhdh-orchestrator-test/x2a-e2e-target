@@ -1,0 +1,22 @@
+---
+- name: Install production monitoring packages
+  ansible.builtin.package:
+    name:
+      - prometheus-node-exporter
+      - prometheus-pushgateway
+    state: present
+  when: ansible_facts.get('environment', '') == 'production'
+
+- name: Enable and start node exporter in production
+  ansible.builtin.service:
+    name: prometheus-node-exporter
+    state: started
+    enabled: true
+  when: ansible_facts.get('environment', '') == 'production'
+
+- name: Schedule application health check
+  ansible.builtin.cron:
+    name: app_health_check
+    user: root
+    minute: "*/5"
+    job: "/usr/bin/systemctl is-active --quiet {{ app_stack_app_name }}"

@@ -1,0 +1,97 @@
+---
+- name: Install PostgreSQL client libraries
+  ansible.builtin.package:
+    name:
+      - postgresql-client
+      - python3-psycopg2
+    state: present
+
+- name: Check whether application database role exists
+  ansible.builtin.command: # noqa: L039,L045,R101 - credentials are required role arguments, password environment is required by psql, and command arguments are role-defined database values
+    argv:
+      - psql
+      - -h
+      - "{{ app_stack_db_host }}"
+      - -p
+      - "{{ app_stack_db_port }}"
+      - -d
+      - postgres
+      - -tAc
+      - SELECT 1 FROM pg_roles WHERE rolname = '{{ app_stack_db_user }}'
+  changed_when: false
+  register: app_stack_db_role_check
+  no_log: "{{ app_stack_secure_logging }}"
+  environment:
+    PGPASSWORD: "{{ app_stack_db_password }}"
+
+- name: Create application database role
+  ansible.builtin.command: # noqa: L039,L045,R101 - credentials and role-check result are required role arguments or prior-task output, password environment is required by psql, and command arguments are role-defined database values
+    argv:
+      - psql
+      - -h
+      - "{{ app_stack_db_host }}"
+      - -p
+      - "{{ app_stack_db_port }}"
+      - -d
+      - postgres
+      - -v
+      - ON_ERROR_STOP=1
+      - -c
+      - CREATE ROLE {{ app_stack_db_user }} LOGIN PASSWORD '{{ app_stack_db_password }}'
+  when: app_stack_db_role_check.stdout | trim != '1'
+  no_log: "{{ app_stack_secure_logging }}"
+  environment:
+    PGPASSWORD: "{{ app_stack_db_password }}"
+
+- name: Check whether application database exists
+  ansible.builtin.command: # noqa: L039,L045,R101 - credentials are required role arguments, password environment is required by psql, and command arguments are role-defined database values
+    argv:
+      - psql
+      - -h
+      - "{{ app_stack_db_host }}"
+      - -p
+      - "{{ app_stack_db_port }}"
+      - -d
+      - postgres
+      - -tAc
+      - SELECT 1 FROM pg_database WHERE datname = '{{ app_stack_db_name }}'
+  changed_when: false
+  register: app_stack_db_check
+  no_log: "{{ app_stack_secure_logging }}"
+  environment:
+    PGPASSWORD: "{{ app_stack_db_password }}"
+
+- name: Create application database
+  ansible.builtin.command: # noqa: L039,L045,R101 - credentials and database-check result are required role arguments or prior-task output, password environment is required by psql, and command arguments are role-defined database values
+    argv:
+      - createdb
+      - -h
+      - "{{ app_stack_db_host }}"
+      - -p
+      - "{{ app_stack_db_port }}"
+      - -O
+      - "{{ app_stack_db_user }}"
+      - "{{ app_stack_db_name }}"
+  when: app_stack_db_check.stdout | trim != '1'
+  no_log: "{{ app_stack_secure_logging }}"
+  environment:
+    PGPASSWORD: "{{ app_stack_db_password }}"
+
+- name: Grant application database privileges
+  ansible.builtin.command: # noqa: L039,L045,R101 - credentials are required role arguments, password environment is required by psql, and command arguments are role-defined database values
+    argv:
+      - psql
+      - -h
+      - "{{ app_stack_db_host }}"
+      - -p
+      - "{{ app_stack_db_port }}"
+      - -d
+      - "{{ app_stack_db_name }}"
+      - -v
+      - ON_ERROR_STOP=1
+      - -c
+      - GRANT ALL PRIVILEGES ON DATABASE {{ app_stack_db_name }} TO {{ app_stack_db_user }}
+  changed_when: false
+  no_log: "{{ app_stack_secure_logging }}"
+  environment:
+    PGPASSWORD: "{{ app_stack_db_password }}"

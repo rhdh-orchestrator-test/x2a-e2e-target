@@ -1,0 +1,36 @@
+---
+- name: Validate credential variables
+  ansible.builtin.include_tasks: validate_credentials.yml
+
+- name: Configure base system
+  ansible.builtin.include_tasks: base.yml
+
+- name: Configure load balancer
+  ansible.builtin.include_tasks: haproxy.yml
+
+- name: Configure Redis
+  ansible.builtin.include_tasks: redis.yml
+
+- name: Load application stack Python tasks
+  ansible.builtin.include_tasks: python.yml
+
+- name: Configure PostgreSQL repository
+  ansible.builtin.include_tasks: postgresql_repo.yml
+
+- name: Install PostgreSQL packages
+  ansible.builtin.include_tasks: postgresql_install.yml
+
+- name: Configure PostgreSQL service
+  ansible.builtin.include_tasks: postgresql_service.yml
+
+- name: Configure database
+  ansible.builtin.include_tasks: database.yml
+
+- name: Deploy application
+  ansible.builtin.include_tasks: app.yml
+
+- name: Configure application service
+  ansible.builtin.include_tasks: service.yml
+
+- name: Configure monitoring
+  ansible.builtin.include_tasks: monitoring.yml

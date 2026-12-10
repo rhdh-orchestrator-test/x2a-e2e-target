@@ -1,0 +1,62 @@
+---
+- name: Create application directory
+  ansible.builtin.file:
+    path: "{{ app_stack_app_dir }}" # noqa: R114 - path from role defaults, not user input
+    state: directory
+    owner: "{{ app_stack_app_user }}"
+    group: "{{ app_stack_app_group }}"
+    mode: "0750"
+
+- name: Check out application repository # noqa: R104 - repository is a local file URL from role defaults; no network download
+  ansible.builtin.git:
+    repo: "{{ app_stack_app_repo }}" # noqa: R106 - repository URL comes from role defaults and is a local file URL
+    dest: "{{ app_stack_app_dir }}" # noqa: R114 - destination from role-defined application directory
+    version: "{{ app_stack_app_revision }}"
+    force: true
+  notify: Reload systemd and restart application
+  become_user: "{{ app_stack_app_user }}"
+
+- name: Create application virtual environment # noqa: R101 - interpreter and path come from role defaults
+  ansible.builtin.command:
+    argv:
+      - "{{ app_stack_python_version }}" # noqa: R101 - interpreter comes from role defaults
+      - -m
+      - venv
+      - "{{ app_stack_app_dir }}/venv"
+    creates: "{{ app_stack_app_dir }}/venv/bin/activate" # noqa: R114 - path from role-defined application directory
+  become_user: "{{ app_stack_app_user }}"
+
+- name: Install application requirements
+  ansible.builtin.pip:
+    requirements: "{{ app_stack_app_dir }}/requirements.txt" # noqa: R113 - requirements path is role-defined
+    virtualenv: "{{ app_stack_app_dir }}/venv" # noqa: R114 - path from role-defined application directory
+  become_user: "{{ app_stack_app_user }}"
+
+- name: Install additional Python packages
+  ansible.builtin.pip:
+    name: "{{ app_stack_pip_packages }}" # noqa: R113 - package list is an intentional role parameter
+    virtualenv: "{{ app_stack_app_dir }}/venv" # noqa: R114 - path from role-defined application directory
+    state: present
+  when: app_stack_pip_packages | length > 0
+  become_user: "{{ app_stack_app_user }}"
+
+- name: Render application environment
+  ansible.builtin.template:
+    src: app.env.j2
+    dest: "{{ app_stack_app_dir }}/.env" # noqa: R114 - path from role-defined application directory
+    owner: "{{ app_stack_app_user }}"
+    group: "{{ app_stack_app_group }}"
+    mode: "0600"
+    backup: true
+  notify: Reload systemd and restart application
+  no_log: "{{ app_stack_secure_logging }}"
+
+- name: Run database migrations # noqa: R101 - command path comes from the role-defined application directory
+  ansible.builtin.command:
+    argv:
+      - "{{ app_stack_app_dir }}/venv/bin/python" # noqa: R101 - command path comes from the role-defined application directory
+      - manage.py
+      - migrate
+      - --noinput
+    chdir: "{{ app_stack_app_dir }}"
+  become_user: "{{ app_stack_app_user }}"

@@ -1,0 +1,17 @@
+---
+- name: Install application systemd unit
+  ansible.builtin.template:
+    src: app.service.j2
+    dest: /etc/systemd/system/{{ app_stack_app_name }}.service # noqa: R114 - unit name from role-defined application name
+    owner: root
+    group: root
+    mode: "0644"
+    backup: true
+  notify: Reload systemd and restart application
+
+- name: Enable and start application service
+  ansible.builtin.systemd:
+    name: "{{ app_stack_app_name }}"
+    enabled: true
+    state: started
+    daemon_reload: true

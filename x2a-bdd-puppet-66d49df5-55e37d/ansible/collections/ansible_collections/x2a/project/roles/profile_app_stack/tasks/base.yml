@@ -1,0 +1,19 @@
+---
+- name: Install base Linux services
+  ansible.builtin.package:
+    name:
+      - chrony
+      - rsyslog
+    state: present
+
+- name: Enable and start chrony
+  ansible.builtin.service:
+    name: chrony
+    state: started
+    enabled: true
+
+- name: Enable and start rsyslog
+  ansible.builtin.service:
+    name: rsyslog
+    state: started
+    enabled: true
