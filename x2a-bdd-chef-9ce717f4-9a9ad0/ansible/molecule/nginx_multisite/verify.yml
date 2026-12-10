@@ -1,0 +1,289 @@
+---
+# Unsupported pre-flight checks: the conditional site-token validation, fail2ban journal output,
+# and lsof diagnostics have no unconditional expected outcome suitable for this verification play.
+- name: Verify nginx multisite deployment
+  hosts: all
+  gather_facts: false
+  vars:
+    verify_sites:
+      - name: ci.cluster.local
+        root: /var/www/ci.cluster.local
+        certificate: /etc/ssl/certs/ci.cluster.local.crt
+        private_key: /etc/ssl/private/ci.cluster.local.key
+      - name: status.cluster.local
+        root: /var/www/status.cluster.local
+        certificate: /etc/ssl/certs/status.cluster.local.crt
+        private_key: /etc/ssl/private/status.cluster.local.key
+      - name: test.cluster.local
+        root: /var/www/test.cluster.local
+        certificate: /etc/ssl/certs/test.cluster.local.crt
+        private_key: /etc/ssl/private/test.cluster.local.key
+  tasks:
+    - name: Gather service status for nginx and fail2ban
+      ansible.builtin.service_facts:
+
+    - name: Verify nginx service is active and enabled
+      ansible.builtin.assert:
+        that:
+          - "ansible_facts['services']['nginx.service']['state'] == 'running'"
+          - "ansible_facts['services']['nginx.service']['status'] == 'enabled'"
+
+    - name: Verify fail2ban service is active and enabled
+      ansible.builtin.assert:
+        that:
+          - "ansible_facts['services']['fail2ban.service']['state'] == 'running'"
+          - "ansible_facts['services']['fail2ban.service']['status'] == 'enabled'"
+
+    - name: Run the nginx configuration test
+      ansible.builtin.command:
+        argv:
+          - nginx
+          - -t
+      register: verify_nginx_test
+      changed_when: false
+      failed_when: false
+
+    - name: Verify nginx configuration is valid
+      ansible.builtin.assert:
+        that:
+          - verify_nginx_test['rc'] == 0
+
+    - name: Check configured nginx virtual hosts
+      ansible.builtin.command:
+        argv:
+          - nginx
+          - -T
+      register: verify_nginx_dump
+      changed_when: false
+      failed_when: false
+
+    - name: Verify all configured nginx virtual hosts are present
+      ansible.builtin.assert:
+        that:
+          - "item_nginx_site['name'] in verify_nginx_dump['stdout']"
+      loop: "{{ verify_sites }}"
+      loop_control:
+        loop_var: item_nginx_site
+
+    - name: Verify security configuration files exist
+      ansible.builtin.stat:
+        path: "{{ item_security_file }}"
+      register: verify_security_files
+      loop:
+        - /etc/fail2ban/jail.local
+        - /etc/sysctl.d/99-security.conf
+        - /etc/ssh/sshd_config
+      loop_control:
+        loop_var: item_security_file
+
+    - name: Assert security configuration files exist
+      ansible.builtin.assert:
+        that:
+          - item_security_stat['stat']['exists']
+          - item_security_stat['stat']['isreg']
+      loop: "{{ verify_security_files['results'] }}"
+      loop_control:
+        loop_var: item_security_stat
+
+    - name: Read SSH configuration
+      ansible.builtin.slurp:
+        src: /etc/ssh/sshd_config
+      register: verify_sshd_config
+
+    - name: Verify required SSH hardening settings
+      ansible.builtin.assert:
+        that:
+          - "'PermitRootLogin no' in (verify_sshd_config['content'] | b64decode)"
+          - "'PasswordAuthentication no' in (verify_sshd_config['content'] | b64decode)"
+
+    - name: Validate SSH daemon configuration
+      ansible.builtin.command:
+        argv:
+          - sshd
+          - -t
+      register: verify_sshd_test
+      changed_when: false
+      failed_when: false
+
+    - name: Verify SSH daemon configuration is valid
+      ansible.builtin.assert:
+        that:
+          - verify_sshd_test['rc'] == 0
+
+    - name: Check firewall status
+      ansible.builtin.command:
+        argv:
+          - ufw
+          - status
+          - verbose
+      register: verify_ufw
+      changed_when: false
+      failed_when: false
+
+    - name: Verify firewall policy and allowed services
+      ansible.builtin.assert:
+        that:
+          - verify_ufw['rc'] == 0
+          - "'Status: active' in verify_ufw['stdout']"
+          - "'Default: deny (incoming)' in verify_ufw['stdout']"
+          - "'22/tcp' in verify_ufw['stdout'] or 'SSH' in verify_ufw['stdout']"
+          - "'80/tcp' in verify_ufw['stdout'] or 'HTTP' in verify_ufw['stdout']"
+          - "'443/tcp' in verify_ufw['stdout'] or 'HTTPS' in verify_ufw['stdout']"
+
+    - name: Check fail2ban responsiveness
+      ansible.builtin.command:
+        argv:
+          - fail2ban-client
+          - ping
+      register: verify_fail2ban_ping
+      changed_when: false
+      failed_when: false
+
+    - name: Verify fail2ban responds successfully
+      ansible.builtin.assert:
+        that:
+          - verify_fail2ban_ping['rc'] == 0
+          - "'pong' in (verify_fail2ban_ping['stdout'] | lower)"
+
+    - name: Check fail2ban status
+      ansible.builtin.command:
+        argv:
+          - fail2ban-client
+          - status
+      register: verify_fail2ban_status
+      changed_when: false
+      failed_when: false
+
+    - name: Verify fail2ban status command succeeds
+      ansible.builtin.assert:
+        that:
+          - verify_fail2ban_status['rc'] == 0
+
+    - name: Check HTTP and HTTPS listeners
+      ansible.builtin.command:
+        argv:
+          - ss
+          - -tlnp
+      register: verify_listeners
+      changed_when: false
+      failed_when: false
+
+    - name: Verify HTTP and HTTPS listeners exist
+      ansible.builtin.assert:
+        that:
+          - verify_listeners['rc'] == 0
+          - verify_listeners['stdout'] is search(':80\\b')
+          - verify_listeners['stdout'] is search(':443\\b')
+
+    - name: Verify site files and links
+      ansible.builtin.stat:
+        path: "{{ item_site_path }}"
+        follow: false
+      register: verify_site_paths
+      loop: "{{ verify_sites | map(attribute='root') | list + (verify_sites | map(attribute='root') | map('regex_replace', '$', '/index.html') | list) + (verify_sites | map(attribute='name') | map('regex_replace', '^', '/etc/nginx/sites-available/') | list) + (verify_sites | map(attribute='name') | map('regex_replace', '^', '/etc/nginx/sites-enabled/') | list) + (verify_sites | map(attribute='certificate') | list) + (verify_sites | map(attribute='private_key') | list) }}"
+      loop_control:
+        loop_var: item_site_path
+
+    - name: Assert site files and links exist
+      ansible.builtin.assert:
+        that:
+          - item_site_stat['stat']['exists']
+      loop: "{{ verify_site_paths['results'] }}"
+      loop_control:
+        loop_var: item_site_stat
+
+    - name: Verify enabled site entries are symbolic links
+      ansible.builtin.stat:
+        path: "/etc/nginx/sites-enabled/{{ item_link_site['name'] }}"
+        follow: false
+      register: verify_site_links
+      loop: "{{ verify_sites }}"
+      loop_control:
+        loop_var: item_link_site
+
+    - name: Assert enabled site entries are symbolic links
+      ansible.builtin.assert:
+        that:
+          - item_link_stat['stat']['islnk']
+      loop: "{{ verify_site_links['results'] }}"
+      loop_control:
+        loop_var: item_link_stat
+
+    - name: Verify the default nginx site is absent
+      ansible.builtin.stat:
+        path: /etc/nginx/sites-enabled/default
+      register: verify_default_site
+
+    - name: Assert the default nginx site is absent
+      ansible.builtin.assert:
+        that:
+          - not verify_default_site['stat']['exists']
+
+    - name: Verify site HTTP responses
+      ansible.builtin.uri:
+        url: http://127.0.0.1/
+        headers:
+          Host: "{{ item_http_site['name'] }}"
+        status_code: 200
+        return_content: false
+      loop: "{{ verify_sites }}"
+      loop_control:
+        loop_var: item_http_site
+
+    - name: Verify site HTTPS responses
+      ansible.builtin.uri:
+        url: https://127.0.0.1/
+        headers:
+          Host: "{{ item_https_site['name'] }}"
+        validate_certs: false
+        status_code: 200
+        return_content: false
+      loop: "{{ verify_sites }}"
+      loop_control:
+        loop_var: item_https_site
+
+    - name: Inspect TLS certificates
+      ansible.builtin.command:
+        argv:
+          - openssl
+          - x509
+          - -in
+          - "{{ item_certificate['certificate'] }}"
+          - -noout
+          - -subject
+          - -dates
+      register: verify_certificates
+      changed_when: false
+      failed_when: false
+      loop: "{{ verify_sites }}"
+      loop_control:
+        loop_var: item_certificate
+
+    - name: Verify TLS certificate subjects and validity output
+      ansible.builtin.assert:
+        that:
+          - item_certificate_result['rc'] == 0
+          - "item_certificate_result['item']['name'] in item_certificate_result['stdout']"
+          - "'notBefore=' in item_certificate_result['stdout']"
+          - "'notAfter=' in item_certificate_result['stdout']"
+      loop: "{{ verify_certificates['results'] }}"
+      loop_control:
+        loop_var: item_certificate_result
+
+    - name: Inspect TLS private-key metadata
+      ansible.builtin.stat:
+        path: "{{ item_key_site['private_key'] }}"
+      register: verify_private_keys
+      loop: "{{ verify_sites }}"
+      loop_control:
+        loop_var: item_key_site
+
+    - name: Verify TLS private-key ownership and mode
+      ansible.builtin.assert:
+        that:
+          - item_key_stat['stat']['pw_name'] == 'root'
+          - item_key_stat['stat']['gr_name'] == 'ssl-cert'
+          - item_key_stat['stat']['mode'] == '0640'
+      loop: "{{ verify_private_keys['results'] }}"
+      loop_control:
+        loop_var: item_key_stat

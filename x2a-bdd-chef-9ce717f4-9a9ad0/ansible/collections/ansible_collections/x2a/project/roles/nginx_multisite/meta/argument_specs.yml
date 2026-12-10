@@ -1,0 +1,67 @@
+---
+argument_specs:
+  main:
+    short_description: Configure nginx with multiple SSL-enabled sites
+    description:
+      - Installs and hardens nginx, fail2ban, UFW, SSH, and kernel settings.
+      - Creates self-signed TLS certificates and configures the defined virtual hosts.
+    options:
+      nginx_ssl_certificate_path:
+        type: str
+        required: false
+        default: /etc/ssl/certs
+        description: Directory where site certificates are stored.
+      nginx_ssl_private_key_path:
+        type: str
+        required: false
+        default: /etc/ssl/private
+        description: Directory where site private keys are stored.
+      security_fail2ban_enabled:
+        type: bool
+        required: false
+        default: true
+        description: Whether fail2ban is enabled and configured.
+      security_ufw_enabled:
+        type: bool
+        required: false
+        default: true
+        description: Whether UFW is configured and enabled.
+      security_ssh_disable_root:
+        type: bool
+        required: false
+        default: true
+        description: Whether root SSH login is disabled.
+      security_ssh_password_auth:
+        type: bool
+        required: false
+        default: false
+        description: Whether SSH password authentication is allowed.
+      nginx_secure_logging:
+        type: bool
+        required: false
+        default: true
+        description: Hide sensitive task output by default.
+      nginx_sshd_service_name:
+        type: str
+        required: false
+        default: ssh
+        description: Name of the SSH daemon service.
+      nginx_sites:
+        type: list
+        elements: dict
+        required: false
+        default:
+          - name: ci.cluster.local
+            document_root: /var/www/ci.cluster.local
+            ssl_enabled: true
+          - name: status.cluster.local
+            document_root: /var/www/status.cluster.local
+            ssl_enabled: true
+          - name: test.cluster.local
+            document_root: /var/www/test.cluster.local
+            ssl_enabled: true
+        description: Site definitions to configure.
+      token:
+        type: str
+        required: false
+        description: AAP-injected encrypted site token used for the nginx site token file.
