@@ -1,0 +1,63 @@
+---
+- name: Install SSL packages
+  ansible.builtin.package:
+    name:
+      - openssl
+      - ca-certificates
+    state: present
+
+- name: Create ssl-cert group
+  ansible.builtin.group:
+    name: ssl-cert
+    state: present
+
+- name: Create SSL directories
+  ansible.builtin.file:
+    path: "{{ item_ssl_dir['path'] }}" # noqa: R114 - fixed role-defined SSL paths
+    state: directory
+    owner: root
+    group: "{{ item_ssl_dir['group'] }}"
+    mode: "{{ item_ssl_dir['mode'] }}"
+  loop:
+    - path: /etc/ssl/certs
+      group: root
+      mode: "0755"
+    - path: /etc/ssl/private
+      group: ssl-cert
+      mode: "0710"
+  loop_control:
+    loop_var: item_ssl_dir
+
+- name: Generate self-signed certificates and keys
+  community.crypto.openssl_privatekey:
+    path: /etc/ssl/private/{{ item_ssl_site }}.key # noqa: R114 - hostname from fixed role-defined list
+    size: 2048
+    type: RSA
+    owner: root
+    group: ssl-cert
+    mode: "0640"
+  loop:
+    - ci.cluster.local
+    - status.cluster.local
+    - test.cluster.local
+  loop_control:
+    loop_var: item_ssl_site
+  notify: Reload nginx
+
+- name: Generate self-signed certificates
+  community.crypto.x509_certificate:
+    path: /etc/ssl/certs/{{ item_cert_site }}.crt # noqa: R114 - hostname from fixed role-defined list
+    privatekey_path: /etc/ssl/private/{{ item_cert_site }}.key
+    provider: selfsigned
+    selfsigned_not_after: +365d
+    subject:
+      CN: "{{ item_cert_site }}"
+      O: Example Org
+      OU: IT
+  loop:
+    - ci.cluster.local
+    - status.cluster.local
+    - test.cluster.local
+  loop_control:
+    loop_var: item_cert_site
+  notify: Reload nginx

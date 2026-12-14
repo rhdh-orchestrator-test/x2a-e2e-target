@@ -1,0 +1,191 @@
+---
+# Unsupported pre-flight diagnostics: service-status output, file-presence checks without an
+# explicit expected result, configuration grep output, certificate dates, raw log tails,
+# SNI subject/issuer output, and kernel-value commands do not state a verifiable outcome.
+- name: Verify nginx-multisite pre-flight expectations
+  hosts: all
+  gather_facts: false
+  tasks:
+    - name: Validate nginx configuration
+      ansible.builtin.command:
+        argv:
+          - nginx
+          - -t
+      register: nginx_config_test
+      changed_when: false
+
+    - name: Assert nginx configuration is valid
+      ansible.builtin.assert:
+        that:
+          - nginx_config_test['rc'] == 0
+        fail_msg: Nginx configuration validation failed.
+
+    - name: Validate sshd configuration
+      ansible.builtin.command:
+        argv:
+          - sshd
+          - -t
+      register: sshd_config_test
+      changed_when: false
+
+    - name: Assert sshd configuration is valid
+      ansible.builtin.assert:
+        that:
+          - sshd_config_test['rc'] == 0
+        fail_msg: SSH daemon configuration validation failed.
+
+    - name: Wait for nginx HTTP and HTTPS listeners
+      ansible.builtin.wait_for:
+        host: 127.0.0.1
+        port: "{{ item_listener['port'] }}"
+        state: started
+        timeout: 10
+      loop:
+        - port: 80
+        - port: 443
+      loop_control:
+        loop_var: item_listener
+
+    - name: Verify HTTP redirects for all sites
+      ansible.builtin.uri:
+        url: http://127.0.0.1/
+        headers:
+          Host: "{{ item_site['hostname'] }}"
+        follow_redirects: none
+        status_code:
+          - 301
+          - 302
+          - 307
+          - 308
+      register: http_redirects
+      loop:
+        - hostname: ci.cluster.local
+        - hostname: status.cluster.local
+        - hostname: test.cluster.local
+      loop_control:
+        loop_var: item_site
+
+    - name: Assert HTTP redirects point to HTTPS
+      ansible.builtin.assert:
+        that:
+          - item_redirect['location'] is defined
+          - item_redirect['location'] is search('^https://')
+        fail_msg: HTTP must redirect to HTTPS for every configured site.
+      loop: "{{ http_redirects['results'] }}"
+      loop_control:
+        loop_var: item_redirect
+
+    - name: Verify HTTPS responses for all sites
+      ansible.builtin.uri:
+        url: https://127.0.0.1/
+        headers:
+          Host: "{{ item_https['hostname'] }}"
+        validate_certs: false
+        status_code: 200
+      register: https_responses
+      loop:
+        - hostname: ci.cluster.local
+        - hostname: status.cluster.local
+        - hostname: test.cluster.local
+      loop_control:
+        loop_var: item_https
+
+    - name: Verify certificate subjects contain their hostnames
+      ansible.builtin.command:
+        argv:
+          - openssl
+          - x509
+          - -in
+          - "{{ item_certificate['path'] }}"
+          - -noout
+          - -subject
+      register: certificate_subjects
+      changed_when: false
+      loop:
+        - hostname: ci.cluster.local
+          path: /etc/ssl/certs/ci.cluster.local.crt
+        - hostname: status.cluster.local
+          path: /etc/ssl/certs/status.cluster.local.crt
+        - hostname: test.cluster.local
+          path: /etc/ssl/certs/test.cluster.local.crt
+      loop_control:
+        loop_var: item_certificate
+
+    - name: Assert each certificate subject contains its hostname
+      ansible.builtin.assert:
+        that:
+          - item_subject['item']['hostname'] in item_subject['stdout']
+        fail_msg: Each site certificate subject must contain its configured hostname.
+      loop: "{{ certificate_subjects['results'] }}"
+      loop_control:
+        loop_var: item_subject
+
+    - name: Check UFW status and rules
+      ansible.builtin.command:
+        argv:
+          - ufw
+          - status
+          - verbose
+      register: ufw_status
+      changed_when: false
+
+    - name: Assert UFW policy and allowed ports
+      ansible.builtin.assert:
+        that:
+          - "'Status: active' in ufw_status['stdout']"
+          - "'Default: deny (incoming)' in ufw_status['stdout']"
+          - "ufw_status['stdout'] is search('22/tcp\\s+ALLOW')"
+          - "ufw_status['stdout'] is search('80/tcp\\s+ALLOW')"
+          - "ufw_status['stdout'] is search('443/tcp\\s+ALLOW')"
+        fail_msg: UFW must be active, deny incoming traffic by default, and allow ports 22, 80, and 443.
+
+    - name: Verify required Fail2ban jails
+      ansible.builtin.command:
+        argv:
+          - fail2ban-client
+          - status
+          - "{{ item_jail }}"
+      register: fail2ban_jails
+      changed_when: false
+      loop:
+        - sshd
+        - nginx-http-auth
+        - nginx-limit-req
+        - nginx-botsearch
+      loop_control:
+        loop_var: item_jail
+
+    - name: Assert required Fail2ban jails are enabled
+      ansible.builtin.assert:
+        that:
+          - item_jail_status['rc'] == 0
+        fail_msg: Every required Fail2ban jail must be enabled.
+      loop: "{{ fail2ban_jails['results'] }}"
+      loop_control:
+        loop_var: item_jail_status
+
+    - name: Read SSH hardening configuration
+      ansible.builtin.slurp:
+        src: /etc/ssh/sshd_config
+      register: sshd_config
+
+    - name: Assert SSH root login and password authentication are disabled
+      ansible.builtin.assert:
+        that:
+          - "(sshd_config['content'] | b64decode) is search('(?m)^PermitRootLogin no$')"
+          - "(sshd_config['content'] | b64decode) is search('(?m)^PasswordAuthentication no$')"
+        fail_msg: SSH root login and password authentication must be disabled.
+
+    - name: Check protected Nginx site token metadata
+      ansible.builtin.stat:
+        path: /etc/nginx/secrets/site_token
+      register: site_token
+
+    - name: Assert protected Nginx site token ownership and mode
+      ansible.builtin.assert:
+        that:
+          - site_token['stat']['exists']
+          - site_token['stat']['pw_name'] == 'root'
+          - site_token['stat']['gr_name'] == 'root'
+          - site_token['stat']['mode'] == '0600'
+        fail_msg: The Nginx site token must be owned by root:root with mode 0600.

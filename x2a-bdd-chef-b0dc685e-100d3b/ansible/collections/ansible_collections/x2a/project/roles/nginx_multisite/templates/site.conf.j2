@@ -1,0 +1,31 @@
+server {
+    listen 80;
+    listen [::]:80;
+    server_name {{ site_name }};
+    return 301 https://$host$request_uri;
+}
+
+server {
+    listen 443 ssl http2;
+    listen [::]:443 ssl http2;
+    server_name {{ site_name }};
+    root {{ document_root }};
+    index index.html;
+
+    ssl_certificate /etc/ssl/certs/{{ site_name }}.crt;
+    ssl_certificate_key /etc/ssl/private/{{ site_name }}.key;
+    access_log /var/log/nginx/{{ site_name }}_access.log;
+    error_log /var/log/nginx/{{ site_name }}_error.log;
+    add_header Strict-Transport-Security "max-age=31536000" always;
+    add_header X-Content-Type-Options nosniff;
+    add_header X-Frame-Options SAMEORIGIN;
+    add_header X-XSS-Protection "1; mode=block";
+    gzip on;
+
+    location / {
+        try_files $uri $uri/ =404;
+    }
+    location ~ /(?:\.htaccess|\.git|\.svn) {
+        deny all;
+    }
+}
