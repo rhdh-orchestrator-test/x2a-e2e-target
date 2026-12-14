@@ -1,0 +1,199 @@
+---
+# Unsupported pre-flight checks: exact Memcached/Redis ownership and mode values,
+# process-list output, Redis authentication/INFO (credential not supplied), service
+# logs, and log-file listings have no safely stated expected outcome here.
+- name: Verify cache services and files
+  hosts: all
+  gather_facts: false
+  tasks:
+    - name: Gather installed package facts for the Memcached package check
+      ansible.builtin.package_facts:
+        manager: auto
+
+    - name: Confirm the Memcached package is installed
+      ansible.builtin.assert:
+        that:
+          - "'memcached' in ansible_facts.packages"
+        fail_msg: Memcached package is not installed.
+
+    - name: Gather service facts for Memcached and Redis checks
+      ansible.builtin.service_facts:
+
+    - name: Confirm the Memcached service is active and enabled
+      ansible.builtin.assert:
+        that:
+          - >-
+            (ansible_facts.services | dict2items
+            | selectattr('key', 'match', '^memcached(\\.service)?$')
+            | selectattr('value.state', 'equalto', 'running') | list | length) > 0
+          - >-
+            (ansible_facts.services | dict2items
+            | selectattr('key', 'match', '^memcached(\\.service)?$')
+            | selectattr('value.status', 'equalto', 'enabled') | list | length) > 0
+        fail_msg: Memcached is not both active and enabled.
+
+    - name: Confirm a Redis service is active and enabled
+      ansible.builtin.assert:
+        that:
+          - >-
+            (ansible_facts.services | dict2items
+            | selectattr('key', 'search', 'redis')
+            | selectattr('value.state', 'equalto', 'running') | list | length) > 0
+          - >-
+            (ansible_facts.services | dict2items
+            | selectattr('key', 'search', 'redis')
+            | selectattr('value.status', 'equalto', 'enabled') | list | length) > 0
+        fail_msg: No active and enabled Redis service was found.
+
+    - name: Check the Memcached log directory
+      ansible.builtin.stat:
+        path: /var/log/memcached
+      register: memcached_log_directory
+
+    - name: Confirm the Memcached log directory exists
+      ansible.builtin.assert:
+        that:
+          - memcached_log_directory.stat.exists
+          - memcached_log_directory.stat.isdir
+        fail_msg: Memcached log directory is missing.
+
+    - name: Check the Memcached runtime directory
+      ansible.builtin.stat:
+        path: /var/run/memcached
+      register: memcached_runtime_directory
+
+    - name: Confirm the Memcached runtime directory exists
+      ansible.builtin.assert:
+        that:
+          - memcached_runtime_directory.stat.exists
+          - memcached_runtime_directory.stat.isdir
+        fail_msg: Memcached runtime directory is missing.
+
+    - name: Check the Redis PID directory
+      ansible.builtin.stat:
+        path: /run/redis
+      register: redis_pid_directory
+
+    - name: Confirm the Redis PID directory exists
+      ansible.builtin.assert:
+        that:
+          - redis_pid_directory.stat.exists
+          - redis_pid_directory.stat.isdir
+        fail_msg: Redis PID directory is missing.
+
+    - name: Check the Redis log directory
+      ansible.builtin.stat:
+        path: /var/log/redis
+      register: redis_log_directory
+
+    - name: Confirm the Redis log directory exists
+      ansible.builtin.assert:
+        that:
+          - redis_log_directory.stat.exists
+          - redis_log_directory.stat.isdir
+        fail_msg: Redis log directory is missing.
+
+    - name: Check the Redis configuration file
+      ansible.builtin.stat:
+        path: /etc/redis/6379.conf
+      register: redis_configuration
+
+    - name: Confirm the Redis configuration file exists
+      ansible.builtin.assert:
+        that:
+          - redis_configuration.stat.exists
+          - redis_configuration.stat.isreg
+        fail_msg: Redis configuration file is missing.
+
+    - name: Read the Redis configuration for removed-directive verification
+      ansible.builtin.slurp:
+        src: /etc/redis/6379.conf
+      register: redis_configuration_content
+
+    - name: Confirm removed Redis directives are absent as active lines
+      ansible.builtin.assert:
+        that:
+          - >-
+            not (redis_configuration_content.content | b64decode
+            | regex_search('(?m)^[[:space:]]*(replica-serve-stale-data|replica-read-only|repl-ping-replica-period|client-output-buffer-limit|replica-priority)'))
+        fail_msg: A removed Redis replication directive remains active.
+
+    - name: Check the Memcached TCP listener
+      ansible.builtin.command:
+        argv:
+          - ss
+          - -ltnp
+      register: memcached_tcp_listener
+      changed_when: false
+
+    - name: Confirm Memcached listens on TCP port 11211
+      ansible.builtin.assert:
+        that:
+          - "':11211' in memcached_tcp_listener.stdout"
+        fail_msg: Memcached TCP port 11211 is not listening.
+
+    - name: Check the Memcached UDP listener
+      ansible.builtin.command:
+        argv:
+          - ss
+          - -lunp
+      register: memcached_udp_listener
+      changed_when: false
+
+    - name: Confirm Memcached listens on UDP port 11211
+      ansible.builtin.assert:
+        that:
+          - "':11211' in memcached_udp_listener.stdout"
+        fail_msg: Memcached UDP port 11211 is not listening.
+
+    - name: Query Memcached statistics
+      ansible.builtin.command:
+        argv:
+          - nc
+          - -w
+          - '2'
+          - 127.0.0.1
+          - '11211'
+        stdin: "stats\r\nquit\r\n"
+      register: memcached_stats
+      changed_when: false
+
+    - name: Confirm Memcached accepts statistics requests
+      ansible.builtin.assert:
+        that:
+          - memcached_stats.rc == 0
+          - "'STAT' in memcached_stats.stdout"
+        fail_msg: Memcached did not return statistics.
+
+    - name: Query Memcached settings
+      ansible.builtin.command:
+        argv:
+          - nc
+          - -w
+          - '2'
+          - 127.0.0.1
+          - '11211'
+        stdin: "stats settings\r\nquit\r\n"
+      register: memcached_settings
+      changed_when: false
+
+    - name: Confirm Memcached accepts settings requests
+      ansible.builtin.assert:
+        that:
+          - memcached_settings.rc == 0
+          - "'STAT' in memcached_settings.stdout"
+        fail_msg: Memcached did not return settings.
+
+    - name: Check the Redis TCP listener
+      ansible.builtin.command:
+        argv:
+          - ss
+          - -ltnp
+      register: redis_tcp_listener
+      changed_when: false
+
+    - name: Confirm Redis listens on TCP port 6379
+      ansible.builtin.assert:
+        that:
+          - "':6379' in redis_tcp_listener.stdout"
+        fail_msg: Redis TCP port 6379 is not listening.

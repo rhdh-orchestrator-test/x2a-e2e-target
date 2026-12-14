@@ -1,0 +1,27 @@
+---
+- name: Validate credential variables
+  ansible.builtin.include_tasks: validate_credentials.yml
+
+- name: Include Memcached configuration
+  ansible.builtin.include_tasks: memcached.yml
+
+- name: Install and configure standalone Redis
+  ansible.builtin.include_role:
+    name: eloy.redis.redis # noqa: L038 - external role is declared in this role's requirements.yml
+  no_log: "{{ cache_secure_logging }}"
+
+- name: Create Redis log directory
+  ansible.builtin.file:
+    path: "{{ redis_log_directory }}" # noqa: R114 - path from role defaults, not user input
+    owner: redis
+    group: redis
+    mode: "0755"
+    state: directory
+
+- name: Remove replication directives from Redis configuration
+  ansible.builtin.replace:
+    path: "{{ redis_config_path }}" # noqa: R114 - path from role defaults, not user input
+    regexp: ^[[:space:]]*(replica-serve-stale-data|replica-read-only|repl-ping-replica-period|client-output-buffer-limit|replica-priority)\\b.*\ ?
+    replace: ""
+  when: redis_config_path is exists # noqa: L039 - exists is an Ansible file test, not a variable
+  notify: Restart Redis

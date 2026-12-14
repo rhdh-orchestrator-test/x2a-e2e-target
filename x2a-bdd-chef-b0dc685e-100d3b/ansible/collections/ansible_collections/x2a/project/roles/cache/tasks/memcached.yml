@@ -1,0 +1,24 @@
+---
+- name: Include Memcached package and filesystem setup
+  ansible.builtin.include_tasks: memcached_package.yml
+
+- name: Configure Memcached service options # noqa: L039 - option is a Jinja loop variable defined in this task's template
+  ansible.builtin.copy:
+    dest: /etc/sysconfig/memcached
+    content: |
+      PORT='{{ memcached_port }}'
+      USER='{{ memcached_service_user }}'
+      MAXCONN='{{ memcached_max_connections }}'
+      CACHESIZE='{{ memcached_memory }}'
+      OPTIONS='-l {{ memcached_listen }} -U {{ memcached_udp_port }} -I {{ memcached_max_object_size }}{% if memcached_threads is not none %} -t {{ memcached_threads }}{% endif %}{% for option in memcached_experimental_options %} {{ option }}{% endfor %}{% for option in memcached_extra_cli_options %} {{ option }}{% endfor %}'
+    owner: root
+    group: root
+    mode: "0644"
+    backup: true
+  notify: Restart Memcached
+
+- name: Enable and start Memcached
+  ansible.builtin.service:
+    name: "{{ memcached_service_name }}"
+    enabled: true
+    state: started
