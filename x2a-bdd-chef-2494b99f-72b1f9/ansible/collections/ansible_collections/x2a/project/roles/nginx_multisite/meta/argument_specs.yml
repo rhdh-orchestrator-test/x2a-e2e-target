@@ -1,0 +1,39 @@
+---
+argument_specs:
+  main:
+    short_description: Configure nginx multisite hosting and host security settings.
+    options:
+      nginx_multisite_my_variable:
+        type: str
+        description: A simple string argument for demonstration.
+        default: default_value
+      nginx_multisite_sites:
+        type: dict
+        description: Mapping of nginx host names to document roots and SSL settings.
+        default:
+          ci.cluster.local:
+            document_root: /var/www/ci.cluster.local
+            ssl_enabled: true
+          status.cluster.local:
+            document_root: /var/www/status.cluster.local
+            ssl_enabled: true
+          test.cluster.local:
+            document_root: /var/www/test.cluster.local
+            ssl_enabled: true
+      nginx_multisite_disable_root:
+        type: bool
+        description: Whether to disable root SSH login.
+        default: true
+      nginx_multisite_password_auth:
+        type: bool
+        description: Whether SSH password authentication is permitted.
+        default: false
+      nginx_multisite_secure_logging:
+        type: bool
+        description: Whether to suppress sensitive token task output.
+        default: true
+      token:
+        type: str
+        description: Nginx site token injected by the attached AAP credential; required for every role execution.
+        no_log: true
+        required: true

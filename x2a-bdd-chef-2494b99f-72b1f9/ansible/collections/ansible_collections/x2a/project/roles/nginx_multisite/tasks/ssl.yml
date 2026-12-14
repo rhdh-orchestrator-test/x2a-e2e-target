@@ -1,0 +1,63 @@
+---
+- name: Install SSL packages
+  ansible.builtin.package:
+    name:
+      - openssl
+      - ca-certificates
+    state: present
+
+- name: Create ssl-cert group
+  ansible.builtin.group:
+    name: ssl-cert
+    state: present
+
+- name: Create certificate directory
+  ansible.builtin.file:
+    path: /etc/ssl/certs
+    owner: root
+    group: root
+    mode: "0755"
+    state: directory
+
+- name: Create private key directory
+  ansible.builtin.file:
+    path: /etc/ssl/private
+    owner: root
+    group: ssl-cert
+    mode: "0710"
+    state: directory
+
+- name: Check existing SSL certificate files
+  ansible.builtin.stat:
+    path: "{{ item_nginx_multisite_ssl_check['value']['ssl_enabled'] | ternary('/etc/ssl/certs/' ~ item_nginx_multisite_ssl_check['key'] ~ '.crt', '/dev/null') }}"
+  register: nginx_multisite_ssl_cert
+  loop: "{{ nginx_multisite_sites | dict2items }}"
+  loop_control:
+    loop_var: item_nginx_multisite_ssl_check
+
+- name: Check existing SSL private key files
+  ansible.builtin.stat:
+    path: "/etc/ssl/private/{{ item_nginx_multisite_key_check['key'] }}.key"
+  register: nginx_multisite_ssl_key
+  loop: "{{ nginx_multisite_sites | dict2items }}"
+  loop_control:
+    loop_var: item_nginx_multisite_key_check
+
+- name: Generate self-signed certificates and keys  # noqa: L039 - certificate and key results are registered by preceding tasks; attribute is a Jinja map attribute
+  ansible.builtin.shell:  # noqa: R101 - command uses role-defined site data
+    cmd: |
+      openssl req -x509 -nodes -days 365 -newkey rsa:2048 \
+        -keyout /etc/ssl/private/{{ item_nginx_multisite_ssl['key'] }}.key \
+        -out /etc/ssl/certs/{{ item_nginx_multisite_ssl['key'] }}.crt \
+        -subj "/C=US/ST=Example/L=Example/O=Example Org/OU=IT/CN={{ item_nginx_multisite_ssl['key'] }}/emailAddress=admin@example.com"
+      chmod 0640 /etc/ssl/private/{{ item_nginx_multisite_ssl['key'] }}.key
+      chown root:ssl-cert /etc/ssl/private/{{ item_nginx_multisite_ssl['key'] }}.key
+    creates: "/etc/ssl/certs/{{ item_nginx_multisite_ssl['key'] }}.crt"
+  when:
+    - item_nginx_multisite_ssl['value']['ssl_enabled']
+    - not (nginx_multisite_ssl_cert.results | selectattr("item['key']", 'equalto', item_nginx_multisite_ssl['key']) | map(attribute='stat.exists') | first | default(false))
+    - not (nginx_multisite_ssl_key.results | selectattr("item['key']", 'equalto', item_nginx_multisite_ssl['key']) | map(attribute='stat.exists') | first | default(false))
+  loop: "{{ nginx_multisite_sites | dict2items }}"
+  loop_control:
+    loop_var: item_nginx_multisite_ssl
+  notify: Reload nginx
