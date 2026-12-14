@@ -1,0 +1,176 @@
+---
+# Unsupported: Memcached's configured service account is not named in the pre-flight plan.
+# Unsupported: the Memcached version request and Redis authentication request require inputs not available here.
+# Unsupported: exact Redis unit discovery output, Unix-socket absence, and journal wording have no stable expected value.
+- name: Verify cache services
+  hosts: all
+  gather_facts: true
+  tasks:
+    - name: Verify Memcached service is active
+      ansible.builtin.service_facts:
+
+    - name: Assert Memcached service is running
+      ansible.builtin.assert:
+        that:
+          - "ansible_facts.services['memcached.service']['state'] == 'running'"
+        fail_msg: Memcached is not running.
+
+    - name: Verify Memcached process exists
+      ansible.builtin.command:
+        argv:
+          - pgrep
+          - -a
+          - memcached
+      changed_when: false
+      register: memcached_process
+
+    - name: Assert Memcached process is present
+      ansible.builtin.assert:
+        that:
+          - memcached_process.rc == 0
+          - memcached_process.stdout | length > 0
+        fail_msg: The Memcached process was not found.
+
+    - name: Verify Memcached TCP listener
+      ansible.builtin.wait_for:
+        host: 127.0.0.1
+        port: 11211
+        state: started
+        timeout: 2
+
+    - name: Verify Memcached TCP listener details
+      ansible.builtin.command:
+        argv:
+          - ss
+          - -tlnp
+      changed_when: false
+      register: memcached_tcp_listeners
+
+    - name: Assert Memcached TCP port is listening
+      ansible.builtin.assert:
+        that:
+          - memcached_tcp_listeners.stdout is search(':11211\\b')
+        fail_msg: Memcached TCP port 11211 is not listening.
+
+    - name: Verify Memcached UDP listener details
+      ansible.builtin.command:
+        argv:
+          - ss
+          - -ulnp
+      changed_when: false
+      register: memcached_udp_listeners
+
+    - name: Assert Memcached UDP port is listening
+      ansible.builtin.assert:
+        that:
+          - memcached_udp_listeners.stdout is search(':11211\\b')
+        fail_msg: Memcached UDP port 11211 is not listening.
+
+    - name: Verify Memcached service configuration
+      ansible.builtin.command:
+        argv:
+          - systemctl
+          - cat
+          - memcached
+      changed_when: false
+      register: memcached_unit
+
+    - name: Assert Memcached memory and connection limits
+      ansible.builtin.assert:
+        that:
+          - memcached_unit.stdout is search('(?m)(^|\\s)-m\\s+64(\\s|$)')
+          - memcached_unit.stdout is search('(?m)(^|\\s)-c\\s+1024(\\s|$)')
+        fail_msg: Memcached service configuration does not show the required limits.
+
+    - name: Inspect Memcached directories
+      ansible.builtin.stat:
+        path: "{{ item_memcached_dir['path'] }}"
+      loop:
+        - path: /var/log/memcached
+        - path: /var/run/memcached
+      loop_control:
+        loop_var: item_memcached_dir
+      register: memcached_directories
+
+    - name: Assert Memcached directories exist with mode 0755
+      ansible.builtin.assert:
+        that:
+          - item_memcached_stat['stat']['exists']
+          - item_memcached_stat['stat']['mode'] == '0755'
+        fail_msg: A required Memcached directory is missing or has the wrong mode.
+      loop: "{{ memcached_directories['results'] }}"
+      loop_control:
+        loop_var: item_memcached_stat
+
+    - name: Verify a Redis service is running
+      ansible.builtin.service_facts:
+
+    - name: Assert a running Redis service unit exists
+      ansible.builtin.assert:
+        that:
+          - >-
+            (ansible_facts.services | dict2items
+            | selectattr('key', 'match', '(?i)redis.*\\.service$')
+            | selectattr('value.state', 'equalto', 'running') | list | length) > 0
+        fail_msg: No running Redis service unit was found.
+
+    - name: Verify Redis TCP listener
+      ansible.builtin.wait_for:
+        host: 127.0.0.1
+        port: 6379
+        state: started
+        timeout: 2
+
+    - name: Inspect Redis configuration
+      ansible.builtin.stat:
+        path: /etc/redis/6379.conf
+      register: redis_config_file
+
+    - name: Assert Redis configuration exists
+      ansible.builtin.assert:
+        that:
+          - redis_config_file.stat.exists
+        fail_msg: The Redis configuration file is missing.
+
+    - name: Read Redis configuration
+      ansible.builtin.slurp:
+        src: /etc/redis/6379.conf
+      register: redis_config
+      when: redis_config_file.stat.exists
+
+    - name: Assert Redis authentication is configured
+      ansible.builtin.assert:
+        that:
+          - (redis_config.content | b64decode) is search('(?m)^\\s*requirepass\\s+\\S+')
+        fail_msg: Redis authentication is not enabled in the configuration.
+      when: redis_config_file.stat.exists
+
+    - name: Assert unwanted Redis directives are absent
+      ansible.builtin.assert:
+        that:
+          - (redis_config.content | b64decode) is not search('(?m)^\\s*replica-serve-stale-data\\b')
+          - (redis_config.content | b64decode) is not search('(?m)^\\s*replica-read-only\\b')
+          - (redis_config.content | b64decode) is not search('(?m)^\\s*repl-ping-replica-period\\b')
+          - (redis_config.content | b64decode) is not search('(?m)^\\s*client-output-buffer-limit\\b')
+          - (redis_config.content | b64decode) is not search('(?m)^\\s*replica-priority\\b')
+        fail_msg: An unwanted Redis directive remains in the configuration.
+      when: redis_config_file.stat.exists
+
+    - name: Inspect Redis runtime and log directories
+      ansible.builtin.stat:
+        path: "{{ item_redis_dir['path'] }}"
+      loop:
+        - path: /run/redis
+        - path: /var/log/redis
+      loop_control:
+        loop_var: item_redis_dir
+      register: redis_directories
+
+    - name: Assert Redis directories exist
+      ansible.builtin.assert:
+        that:
+          - item_redis_stat['stat']['exists']
+        fail_msg: A required Redis directory is missing.
+      loop: "{{ redis_directories['results'] }}"
+      loop_control:
+        loop_var: item_redis_stat

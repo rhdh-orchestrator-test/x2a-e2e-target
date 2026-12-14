@@ -1,0 +1,17 @@
+---
+- name: Install and configure Memcached package resources
+  ansible.builtin.include_tasks: memcached_package.yml
+
+- name: Configure Memcached service options
+  ansible.builtin.template:
+    src: memcached.j2
+    dest: /etc/sysconfig/memcached
+    mode: "0644"
+    backup: true
+  notify: Restart Memcached
+
+- name: Ensure Memcached service is enabled and started
+  ansible.builtin.service:
+    name: memcached
+    enabled: true
+    state: started
