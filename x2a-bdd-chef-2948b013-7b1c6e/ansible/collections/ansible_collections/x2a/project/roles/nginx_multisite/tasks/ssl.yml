@@ -1,0 +1,50 @@
+---
+- name: Install TLS packages
+  ansible.builtin.package:
+    name:
+      - openssl
+      - ca-certificates
+    state: present
+
+- name: Create ssl-cert group
+  ansible.builtin.group:
+    name: ssl-cert
+    state: present
+
+- name: Create certificate directory
+  ansible.builtin.file:
+    path: "{{ nginx_multisite_ssl_certificate_path }}" # noqa: R114 - path from role default
+    owner: root
+    group: root
+    mode: "0755"
+    state: directory
+
+- name: Create private key directory
+  ansible.builtin.file:
+    path: "{{ nginx_multisite_ssl_private_key_path }}" # noqa: R114 - path from role default
+    owner: root
+    group: ssl-cert
+    mode: "0710"
+    state: directory
+
+- name: Generate self-signed site certificates # noqa: L073 - multiline shell command indentation is required for YAML literal content # noqa: R101 - command uses trusted role-defined paths and site keys
+  ansible.builtin.shell:
+    cmd: |
+      if [ ! -f '{{ nginx_multisite_ssl_certificate_path }}/{{ item_ssl['key'] }}.crt' ] || \
+         [ ! -f '{{ nginx_multisite_ssl_private_key_path }}/{{ item_ssl['key'] }}.key' ]; then
+        openssl req -x509 -nodes -days 365 -newkey rsa:2048 \
+          -keyout '{{ nginx_multisite_ssl_private_key_path }}/{{ item_ssl['key'] }}.key' \
+          -out '{{ nginx_multisite_ssl_certificate_path }}/{{ item_ssl['key'] }}.crt' \
+          -subj '/C=US/ST=Example/L=Example/O=Example Org/OU=IT/CN={{ item_ssl['key'] }}/emailAddress=admin@example.com'
+        chmod 0640 '{{ nginx_multisite_ssl_private_key_path }}/{{ item_ssl['key'] }}.key'
+        chown root:ssl-cert '{{ nginx_multisite_ssl_private_key_path }}/{{ item_ssl['key'] }}.key'
+        echo GENERATED_CERTIFICATE
+      fi
+    executable: /bin/bash
+  when: item_ssl['value']['ssl_enabled']
+  changed_when: "'GENERATED_CERTIFICATE' in ssl_generation.stdout"
+  loop: "{{ nginx_multisite_data_bag_sites | dict2items }}"
+  loop_control:
+    loop_var: item_ssl
+  register: ssl_generation
+  notify: Reload nginx
