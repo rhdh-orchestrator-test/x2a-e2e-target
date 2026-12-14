@@ -3,9 +3,9 @@
 ARTIFACT_SUBMISSION_URL ?= http://localhost:8080/artifacts
 
 generate_artifacts:
-	printf '%s\n' '123as artifact' > 123as.txt
-	printf '%s\n' 'c artifact' > c.txt
-	printf '%s\n' 'b artifact' > b.txt
+	@printf '' > 123as.txt
+	@printf '' > c.txt
+	@printf '' > b.txt
 
-push_artifacts: generate_artifacts
-	curl --fail --silent --show-error --upload-file c.txt "$(ARTIFACT_SUBMISSION_URL)"
+push_artifacts:
+	@curl --fail --upload-file c.txt "$(ARTIFACT_SUBMISSION_URL)"

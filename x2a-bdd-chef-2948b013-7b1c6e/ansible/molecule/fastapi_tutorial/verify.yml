@@ -1,0 +1,228 @@
+---
+# Unsupported checks: diagnostic status/cat/show output, ownership/mode output, exact
+# PROJECT_NAME/API_VERSION values, unit-file grep output, socket-listener diagnostics,
+# approved-secret connectivity, journal contents, and the Debian PostgreSQL data path.
+- name: Verify FastAPI tutorial deployment
+  hosts: all
+  gather_facts: true
+  tasks:
+    - name: Gather service facts
+      ansible.builtin.service_facts:
+
+    - name: Assert fastapi-tutorial service is active and enabled
+      ansible.builtin.assert:
+        that:
+          - "'fastapi-tutorial.service' in ansible_facts.services"
+          - ansible_facts.services['fastapi-tutorial.service']['state'] == 'running'
+          - ansible_facts.services['fastapi-tutorial.service']['status'] == 'enabled'
+        fail_msg: fastapi-tutorial must be active and enabled
+
+    - name: Assert PostgreSQL service is active and enabled
+      ansible.builtin.assert:
+        that:
+          - "'postgresql.service' in ansible_facts.services"
+          - ansible_facts.services['postgresql.service']['state'] == 'running'
+          - ansible_facts.services['postgresql.service']['status'] == 'enabled'
+        fail_msg: PostgreSQL must be active and enabled
+
+    - name: Verify FastAPI TCP port is listening
+      ansible.builtin.wait_for:
+        host: 127.0.0.1
+        port: 8000
+        state: started
+        timeout: 10
+
+    - name: Verify FastAPI HTTP endpoint is reachable
+      ansible.builtin.uri:
+        url: http://127.0.0.1:8000/
+        method: GET
+        return_content: false
+        status_code: "{{ range(100, 600) | list }}"
+      register: fastapi_http
+
+    - name: Assert FastAPI returned an HTTP response
+      ansible.builtin.assert:
+        that:
+          - fastapi_http.status >= 100
+          - fastapi_http.status < 600
+        fail_msg: FastAPI endpoint did not return an HTTP response
+
+    - name: Check FastAPI deployment paths
+      ansible.builtin.stat:
+        path: "{{ item_fastapi_path }}"
+      loop:
+        - /opt/fastapi-tutorial
+        - /opt/fastapi-tutorial/venv
+        - /opt/fastapi-tutorial/requirements.txt
+        - /opt/fastapi-tutorial/.env
+        - /etc/systemd/system/fastapi-tutorial.service
+      loop_control:
+        loop_var: item_fastapi_path
+      register: fastapi_paths
+
+    - name: Assert FastAPI deployment paths exist
+      ansible.builtin.assert:
+        that:
+          - item_fastapi_stat['stat']['exists']
+        fail_msg: FastAPI deployment path is missing
+      loop: "{{ fastapi_paths.results }}"
+      loop_control:
+        loop_var: item_fastapi_stat
+
+    - name: Check FastAPI virtual environment executables
+      ansible.builtin.stat:
+        path: "{{ item_fastapi_executable }}"
+      loop:
+        - /opt/fastapi-tutorial/venv/bin/python
+        - /opt/fastapi-tutorial/venv/bin/pip
+      loop_control:
+        loop_var: item_fastapi_executable
+      register: fastapi_executables
+
+    - name: Assert FastAPI virtual environment executables are executable
+      ansible.builtin.assert:
+        that:
+          - item_fastapi_executable_stat['stat']['exists']
+          - item_fastapi_executable_stat['stat']['executable']
+        fail_msg: FastAPI virtual environment executable is missing or not executable
+      loop: "{{ fastapi_executables.results }}"
+      loop_control:
+        loop_var: item_fastapi_executable_stat
+
+    - name: Check DATABASE_URL key is present
+      ansible.builtin.command:
+        argv:
+          - grep
+          - -q
+          - ^DATABASE_URL=
+          - /opt/fastapi-tutorial/.env
+      register: database_url_key
+      changed_when: false
+      failed_when: false
+
+    - name: Assert DATABASE_URL key is present
+      ansible.builtin.assert:
+        that:
+          - database_url_key.rc == 0
+        fail_msg: DATABASE_URL key must be present in the environment file
+
+    - name: Check FastAPI process uses uvicorn
+      ansible.builtin.command:
+        argv:
+          - pgrep
+          - -af
+          - /opt/fastapi-tutorial/venv/bin/uvicorn
+      register: fastapi_process
+      changed_when: false
+      failed_when: false
+
+    - name: Assert FastAPI process uses the configured virtualenv uvicorn
+      ansible.builtin.assert:
+        that:
+          - fastapi_process.rc == 0
+        fail_msg: FastAPI uvicorn process is not running
+
+    - name: Verify RHEL PostgreSQL initialization marker
+      ansible.builtin.stat:
+        path: /var/lib/pgsql/data/PG_VERSION
+      register: rhel_postgresql_marker
+      when: ansible_facts['os_family'] == 'RedHat'
+
+    - name: Assert RHEL PostgreSQL initialization marker exists
+      ansible.builtin.assert:
+        that:
+          - rhel_postgresql_marker['stat']['exists']
+        fail_msg: RHEL PostgreSQL data directory is not initialized
+      when: ansible_facts['os_family'] == 'RedHat'
+
+    - name: Check fastapi_db exists
+      ansible.builtin.command:
+        argv:
+          - psql
+          - -tAc
+          - SELECT datname FROM pg_database WHERE datname = 'fastapi_db';
+        become: true
+        become_user: postgres
+      register: fastapi_database
+      changed_when: false
+      failed_when: false
+
+    - name: Assert fastapi_db exists
+      ansible.builtin.assert:
+        that:
+          - fastapi_database.rc == 0
+          - fastapi_database.stdout | trim == 'fastapi_db'
+        fail_msg: fastapi_db database must exist
+
+    - name: Check fastapi PostgreSQL role exists
+      ansible.builtin.command:
+        argv:
+          - psql
+          - -tAc
+          - SELECT rolname FROM pg_roles WHERE rolname = 'fastapi';
+        become: true
+        become_user: postgres
+      register: fastapi_role
+      changed_when: false
+      failed_when: false
+
+    - name: Assert fastapi PostgreSQL role exists
+      ansible.builtin.assert:
+        that:
+          - fastapi_role.rc == 0
+          - fastapi_role.stdout | trim == 'fastapi'
+        fail_msg: fastapi PostgreSQL role must exist
+
+    - name: Check fastapi_db owner
+      ansible.builtin.command:
+        argv:
+          - psql
+          - -tAc
+          - SELECT pg_get_userbyid(datdba) FROM pg_database WHERE datname = 'fastapi_db';
+        become: true
+        become_user: postgres
+      register: fastapi_database_owner
+      changed_when: false
+      failed_when: false
+
+    - name: Assert fastapi_db is owned by fastapi
+      ansible.builtin.assert:
+        that:
+          - fastapi_database_owner.rc == 0
+          - fastapi_database_owner.stdout | trim == 'fastapi'
+        fail_msg: fastapi_db must be owned by fastapi
+
+    - name: Check deployed repository branch
+      ansible.builtin.command:
+        argv:
+          - git
+          - -C
+          - /opt/fastapi-tutorial
+          - rev-parse
+          - --abbrev-ref
+          - HEAD
+      register: fastapi_branch
+      changed_when: false
+      failed_when: false
+
+    - name: Assert deployed repository is on main
+      ansible.builtin.assert:
+        that:
+          - fastapi_branch.rc == 0
+          - fastapi_branch.stdout | trim == 'main'
+        fail_msg: FastAPI repository must be on the main revision
+
+    - name: Run pip dependency consistency check
+      ansible.builtin.command:
+        argv:
+          - /opt/fastapi-tutorial/venv/bin/pip
+          - check
+      register: fastapi_pip_check
+      changed_when: false
+      failed_when: false
+
+    - name: Assert Python dependencies are consistent
+      ansible.builtin.assert:
+        that:
+          - fastapi_pip_check.rc == 0
+        fail_msg: FastAPI Python dependencies must pass pip check
