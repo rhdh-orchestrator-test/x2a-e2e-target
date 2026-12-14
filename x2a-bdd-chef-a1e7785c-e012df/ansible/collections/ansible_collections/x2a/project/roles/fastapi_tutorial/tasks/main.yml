@@ -1,0 +1,115 @@
+---
+- name: Validate credential variables
+  ansible.builtin.include_tasks: validate_credentials.yml
+
+- name: Load operating system variables
+  ansible.builtin.include_vars: "{{ ansible_facts['os_family'] }}.yml"
+  when: ansible_facts['os_family'] is defined
+
+- name: Install required system packages  # noqa: R113 - package list is controlled by trusted OS-specific role variables
+  ansible.builtin.package:
+    name: "{{ fastapi_tutorial_packages }}"
+    state: present
+
+- name: Initialize PostgreSQL on RedHat-family systems
+  ansible.builtin.command:
+    cmd: postgresql-setup --initdb
+    creates: /var/lib/pgsql/data/PG_VERSION
+  when: ansible_facts['os_family'] == 'RedHat'
+
+- name: Create application directory
+  ansible.builtin.file:
+    path: "{{ fastapi_tutorial_app_path }}" # noqa: R114 - path is a trusted role default
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+    recurse: true
+
+- name: Synchronize FastAPI tutorial repository  # noqa: R104, R106 - repository is a trusted HTTPS source configured by a trusted role default
+  ansible.builtin.git:
+    repo: "{{ fastapi_tutorial_repository }}"
+    dest: "{{ fastapi_tutorial_app_path }}" # noqa: R114 - destination is a trusted role default
+    version: "{{ fastapi_tutorial_revision }}"
+    update: true
+
+- name: Create Python virtual environment  # noqa: R101 - command path is constructed from a trusted role default
+  ansible.builtin.command:
+    cmd: python3 -m venv {{ fastapi_tutorial_app_path }}/venv
+    creates: "{{ fastapi_tutorial_app_path }}/venv" # noqa: R114 - path is a trusted role default
+
+- name: Install application dependencies  # noqa: R113 - requirements path is controlled by a trusted role default
+  ansible.builtin.pip:
+    requirements: "{{ fastapi_tutorial_app_path }}/requirements.txt"
+    virtualenv: "{{ fastapi_tutorial_app_path }}/venv"
+    virtualenv_command: python3 -m venv
+
+- name: Enable and start PostgreSQL
+  ansible.builtin.service:
+    name: "{{ fastapi_tutorial_service_name }}"
+    enabled: true
+    state: started
+
+- name: Create FastAPI PostgreSQL user  # noqa: R101 - database command uses a trusted role credential variable
+  ansible.builtin.command:
+    argv:
+      - psql
+      - -c
+      - CREATE USER fastapi WITH PASSWORD '{{ fastapi_tutorial_db_password }}';
+  changed_when: fastapi_tutorial_create_user.rc == 0
+  failed_when: fastapi_tutorial_create_user.rc != 0 and 'already exists' not in fastapi_tutorial_create_user.stderr
+  register: fastapi_tutorial_create_user
+  become: true  # noqa: R108 - PostgreSQL user creation must run as the postgres account
+  become_user: postgres
+  no_log: "{{ fastapi_tutorial_secure_logging }}"
+
+- name: Create FastAPI database  # noqa: R108 - database creation must run with PostgreSQL administrative privileges
+  ansible.builtin.command:
+    argv:
+      - psql
+      - -c
+      - CREATE DATABASE fastapi_db OWNER fastapi;
+  changed_when: fastapi_tutorial_create_database.rc == 0
+  failed_when: fastapi_tutorial_create_database.rc != 0 and 'already exists' not in fastapi_tutorial_create_database.stderr
+  register: fastapi_tutorial_create_database
+  become: true
+  become_user: postgres
+
+- name: Grant FastAPI database privileges  # noqa: R108 - privilege grant must run as the postgres account
+  ansible.builtin.command:
+    argv:
+      - psql
+      - -c
+      - GRANT ALL PRIVILEGES ON DATABASE fastapi_db TO fastapi;
+  changed_when: false
+  become: true
+  become_user: postgres
+
+- name: Render application environment
+  ansible.builtin.template:
+    src: fastapi-tutorial.env.j2
+    dest: "{{ fastapi_tutorial_app_path }}/.env" # noqa: R114 - destination is a trusted role default
+    owner: root
+    group: root
+    mode: "0600"
+    backup: true
+  no_log: "{{ fastapi_tutorial_secure_logging }}"
+
+- name: Install FastAPI systemd unit
+  ansible.builtin.template:
+    src: fastapi-tutorial.service.j2
+    dest: /etc/systemd/system/fastapi-tutorial.service
+    owner: root
+    group: root
+    mode: "0644"
+    backup: true
+  notify: Reload systemd
+
+- name: Apply systemd unit changes before starting FastAPI
+  ansible.builtin.meta: flush_handlers
+
+- name: Enable and start FastAPI service
+  ansible.builtin.service:
+    name: fastapi-tutorial
+    enabled: true
+    state: started
