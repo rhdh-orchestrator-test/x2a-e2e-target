@@ -1,0 +1,82 @@
+---
+- name: Install TLS packages
+  ansible.builtin.package:
+    name:
+      - openssl
+      - ca-certificates
+    state: present
+
+- name: Create ssl-cert group
+  ansible.builtin.group:
+    name: ssl-cert
+    state: present
+
+- name: Create certificate directory
+  ansible.builtin.file:
+    path: "{{ nginx_ssl_certificate_path }}" # noqa: R114 - path from role defaults, not user input
+    owner: root
+    group: root
+    mode: "0755"
+    state: directory
+
+- name: Create private key directory
+  ansible.builtin.file:
+    path: "{{ nginx_ssl_private_key_path }}" # noqa: R114 - path from role defaults, not user input
+    owner: root
+    group: ssl-cert
+    mode: "0710"
+    state: directory
+
+- name: Check for existing site certificate
+  ansible.builtin.stat:
+    path: "{{ nginx_ssl_certificate_path }}/{{ item_ssl_site['key'] }}.crt" # noqa: R114 - path from role-defined sites, not user input
+  loop: "{{ nginx_sites | dict2items }}"
+  loop_control:
+    loop_var: item_ssl_site
+  register: nginx_multisite_certificates
+
+- name: Check for existing site private key
+  ansible.builtin.stat:
+    path: "{{ nginx_ssl_private_key_path }}/{{ item_ssl_site['key'] }}.key" # noqa: R114 - path from role-defined sites, not user input
+  loop: "{{ nginx_sites | dict2items }}"
+  loop_control:
+    loop_var: item_ssl_site
+  register: nginx_multisite_private_keys
+
+- name: Generate self-signed TLS certificates  # noqa: L039 - certificate registers are from preceding stat tasks
+  ansible.builtin.command:  # noqa: R101 - command paths come from role defaults and role-defined sites, not user input
+    argv:
+      - openssl
+      - req
+      - -x509
+      - -nodes
+      - -days
+      - "365"
+      - -newkey
+      - rsa:2048
+      - -keyout
+      - "{{ nginx_ssl_private_key_path }}/{{ item_ssl_site['key'] }}.key"
+      - -out
+      - "{{ nginx_ssl_certificate_path }}/{{ item_ssl_site['key'] }}.crt"
+      - -subj
+      - /C=US/ST=Example/L=Example/O=Example Org/OU=IT/CN={{ item_ssl_site['key'] }}/emailAddress=admin@example.com
+  when:
+    - item_ssl_site['value']['ssl_enabled'] | bool
+    - not (nginx_multisite_certificates.results[ansible_loop.index0]['stat']['exists'] and 
+      nginx_multisite_private_keys.results[ansible_loop.index0]['stat']['exists'])
+  loop: "{{ nginx_sites | dict2items }}"
+  loop_control:
+    loop_var: item_ssl_site
+  notify: Reload nginx
+
+- name: Set TLS private key ownership and mode
+  ansible.builtin.file:
+    path: "{{ nginx_ssl_private_key_path }}/{{ item_ssl_site['key'] }}.key" # noqa: R114 - path from role-defined sites, not user input
+    owner: root
+    group: ssl-cert
+    mode: "0640"
+    state: file
+  when: item_ssl_site['value']['ssl_enabled'] | bool
+  loop: "{{ nginx_sites | dict2items }}"
+  loop_control:
+    loop_var: item_ssl_site
