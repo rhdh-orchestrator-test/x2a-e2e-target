@@ -1,0 +1,164 @@
+---
+# Unsupported pre-flight checks: deployment-specific Memcached account ownership, UDP
+# endpoint verification, Redis service name/status and authenticated PING, Redis secret
+# provenance, Redis log-content assertions, Redis directory ownership/permissions whose
+# intended values are conditional, and the version-only nc diagnostic have no safe
+# expected outcome or required deployment-specific values in the plan.
+- name: Verify cache services
+  hosts: all
+  gather_facts: true
+  tasks:
+    - name: Collect installed package facts
+      ansible.builtin.package_facts:
+        manager: auto
+
+    - name: Assert that the memcached package is installed
+      ansible.builtin.assert:
+        that:
+          - "'memcached' in ansible_facts['packages']"
+        fail_msg: The memcached package is not installed.
+
+    - name: Collect service facts
+      ansible.builtin.service_facts:
+
+    - name: Assert that Memcached is active and enabled
+      ansible.builtin.assert:
+        that:
+          - "ansible_facts['services']['memcached.service']['state'] == 'running'"
+          - "ansible_facts['services']['memcached.service']['status'] == 'enabled'"
+        fail_msg: The memcached service is not active and enabled.
+
+    - name: Check the Memcached log directory
+      ansible.builtin.stat:
+        path: /var/log/memcached
+      register: memcached_log_directory
+
+    - name: Assert that the Memcached log directory exists with mode 0755
+      ansible.builtin.assert:
+        that:
+          - memcached_log_directory.stat.exists
+          - memcached_log_directory.stat.isdir
+          - memcached_log_directory.stat.mode == '0755'
+        fail_msg: The Memcached log directory is missing or has an unexpected mode.
+
+    - name: Check the Memcached runtime directory
+      ansible.builtin.stat:
+        path: /var/run/memcached
+      register: memcached_runtime_directory
+
+    - name: Assert that the Memcached runtime directory exists with mode 0755
+      ansible.builtin.assert:
+        that:
+          - memcached_runtime_directory.stat.exists
+          - memcached_runtime_directory.stat.isdir
+          - memcached_runtime_directory.stat.mode == '0755'
+        fail_msg: The Memcached runtime directory is missing or has an unexpected mode.
+
+    - name: Find the running Memcached process
+      ansible.builtin.command:
+        argv:
+          - pgrep
+          - -o
+          - memcached
+      register: memcached_pid
+      changed_when: false
+
+    - name: Read the effective Memcached command line
+      ansible.builtin.command:
+        argv:
+          - tr
+          - '\0'
+          - ' '
+          - "/proc/{{ memcached_pid.stdout | trim }}/cmdline"
+      register: memcached_command_line
+      changed_when: false
+      when: memcached_pid.rc == 0
+
+    - name: Assert that Memcached listens with the configured limits
+      ansible.builtin.assert:
+        that:
+          - memcached_pid.rc == 0
+          - memcached_command_line.rc == 0
+          - "'-p 11211' in memcached_command_line.stdout"
+          - "'-U 11211' in memcached_command_line.stdout"
+          - "'-l 0.0.0.0' in memcached_command_line.stdout"
+          - "'-m 64' in memcached_command_line.stdout"
+          - "'-c 1024' in memcached_command_line.stdout"
+          - "'-I 1m' in memcached_command_line.stdout"
+          - "'-R 1024' in memcached_command_line.stdout"
+        fail_msg: The running Memcached process does not expose the configured endpoint or limits.
+
+    - name: Wait for the Memcached TCP endpoint
+      ansible.builtin.wait_for:
+        host: 127.0.0.1
+        port: 11211
+        state: started
+        timeout: 10
+
+    - name: Check the Redis runtime directory
+      ansible.builtin.stat:
+        path: /run/redis
+      register: redis_runtime_directory
+
+    - name: Assert that the Redis runtime directory exists
+      ansible.builtin.assert:
+        that:
+          - redis_runtime_directory.stat.exists
+          - redis_runtime_directory.stat.isdir
+        fail_msg: The Redis runtime directory is missing.
+
+    - name: Check the Redis log directory
+      ansible.builtin.stat:
+        path: /var/log/redis
+      register: redis_log_directory
+
+    - name: Assert that the Redis log directory exists
+      ansible.builtin.assert:
+        that:
+          - redis_log_directory.stat.exists
+          - redis_log_directory.stat.isdir
+        fail_msg: The Redis log directory is missing.
+
+    - name: Check the Redis configuration file
+      ansible.builtin.stat:
+        path: /etc/redis/6379.conf
+      register: redis_configuration
+
+    - name: Assert that the Redis configuration file exists
+      ansible.builtin.assert:
+        that:
+          - redis_configuration.stat.exists
+          - redis_configuration.stat.isreg
+        fail_msg: The Redis configuration file is missing.
+
+    - name: Read the Redis configuration
+      ansible.builtin.slurp:
+        src: /etc/redis/6379.conf
+      register: redis_configuration_content
+
+    - name: Assert that Redis uses port 6379 and omits targeted directives
+      ansible.builtin.assert:
+        that:
+          - "(redis_configuration_content.content | b64decode) is search('(?m)^port\\s+6379\\s*$')"
+          - "(redis_configuration_content.content | b64decode) is not search('(?m)^replica-serve-stale-data(?:\\s|$)')"
+          - "(redis_configuration_content.content | b64decode) is not search('(?m)^replica-read-only(?:\\s|$)')"
+          - "(redis_configuration_content.content | b64decode) is not search('(?m)^repl-ping-replica-period(?:\\s|$)')"
+          - "(redis_configuration_content.content | b64decode) is not search('(?m)^client-output-buffer-limit(?:\\s|$)')"
+          - "(redis_configuration_content.content | b64decode) is not search('(?m)^replica-priority(?:\\s|$)')"
+        fail_msg: The Redis port or targeted configuration directives are incorrect.
+
+    - name: Wait for the Redis TCP endpoint
+      ansible.builtin.wait_for:
+        host: 127.0.0.1
+        port: 6379
+        state: started
+        timeout: 10
+
+    - name: Assert that no Memcached- or Redis-related unit has failed
+      ansible.builtin.assert:
+        that:
+          - >-
+            (ansible_facts['services'] | dict2items
+            | selectattr('key', 'search', '(?i)(memcached|redis)')
+            | selectattr('value.state', 'equalto', 'failed') | list | length) == 0
+        fail_msg: A Memcached- or Redis-related systemd unit is failed.
