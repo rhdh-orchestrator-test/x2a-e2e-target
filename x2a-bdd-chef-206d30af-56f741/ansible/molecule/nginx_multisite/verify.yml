@@ -1,0 +1,184 @@
+---
+# Unsupported pre-flight checks: service/configuration status, listening ports, firewall and
+# fail2ban diagnostics, sysctl values, and log-tail checks have no stated expected outcome.
+- name: Verify nginx multisite pre-flight expectations
+  hosts: all
+  gather_facts: false
+  tasks:
+    - name: Verify HTTP redirects and HTTPS responses for each site
+      ansible.builtin.uri:
+        url: "{{ item_site['url'] }}"
+        headers:
+          Host: "{{ item_site['host'] }}"
+        follow_redirects: none
+        return_content: true
+        validate_certs: false
+        status_code: "{{ item_site['expected_status'] }}"
+      loop:
+        - host: ci.cluster.local
+          url: http://127.0.0.1/
+          expected_status: 301
+        - host: status.cluster.local
+          url: http://127.0.0.1/
+          expected_status: 301
+        - host: test.cluster.local
+          url: http://127.0.0.1/
+          expected_status: 301
+      loop_control:
+        loop_var: item_site
+
+    - name: Verify HTTPS returns content for each site
+      ansible.builtin.uri:
+        url: "{{ item_site['url'] }}"
+        headers:
+          Host: "{{ item_site['host'] }}"
+        return_content: true
+        validate_certs: false
+        status_code: 200
+      loop:
+        - host: ci.cluster.local
+          url: https://127.0.0.1/
+        - host: status.cluster.local
+          url: https://127.0.0.1/
+        - host: test.cluster.local
+          url: https://127.0.0.1/
+      loop_control:
+        loop_var: item_site
+      register: https_site_responses
+
+    - name: Assert HTTPS returned deployed site content
+      ansible.builtin.assert:
+        that:
+          - item_https['status'] == 200
+          - item_https['content'] | length > 0
+      loop: "{{ https_site_responses['results'] }}"
+      loop_control:
+        loop_var: item_https
+
+    - name: Verify site files certificates and enabled links exist
+      ansible.builtin.stat:
+        path: "{{ item_site_file['path'] }}"
+        follow: false
+      loop:
+        - path: /var/www/ci.cluster.local/index.html
+        - path: /etc/ssl/certs/ci.cluster.local.crt
+        - path: /etc/ssl/private/ci.cluster.local.key
+        - path: /etc/nginx/sites-enabled/ci.cluster.local
+        - path: /var/www/status.cluster.local/index.html
+        - path: /etc/ssl/certs/status.cluster.local.crt
+        - path: /etc/ssl/private/status.cluster.local.key
+        - path: /etc/nginx/sites-enabled/status.cluster.local
+        - path: /var/www/test.cluster.local/index.html
+        - path: /etc/ssl/certs/test.cluster.local.crt
+        - path: /etc/ssl/private/test.cluster.local.key
+        - path: /etc/nginx/sites-enabled/test.cluster.local
+      loop_control:
+        loop_var: item_site_file
+      register: site_file_stats
+
+    - name: Assert site files certificates and enabled links exist
+      ansible.builtin.assert:
+        that:
+          - item_site_stat['stat']['exists']
+      loop: "{{ site_file_stats['results'] }}"
+      loop_control:
+        loop_var: item_site_stat
+
+    - name: Verify the default nginx site is absent
+      ansible.builtin.stat:
+        path: /etc/nginx/sites-enabled/default
+        follow: false
+      register: default_site_stat
+
+    - name: Assert the default nginx site is absent
+      ansible.builtin.assert:
+        that:
+          - not default_site_stat['stat']['exists']
+
+    - name: Verify the nginx secret file and directory permissions
+      ansible.builtin.stat:
+        path: "{{ item_secret['path'] }}"
+        follow: false
+      loop:
+        - path: /etc/nginx/secrets/site_token
+          mode: "0600"
+        - path: /etc/nginx/secrets
+          mode: "0700"
+      loop_control:
+        loop_var: item_secret
+      register: secret_stats
+
+    - name: Assert the nginx secret file and directory permissions
+      ansible.builtin.assert:
+        that:
+          - item_secret_stat['stat']['exists']
+          - item_secret_stat['stat']['pw_name'] == 'root'
+          - item_secret_stat['stat']['gr_name'] == 'root'
+          - item_secret_stat['stat']['mode'] == item_secret_stat['item']['mode']
+      loop: "{{ secret_stats['results'] }}"
+      loop_control:
+        loop_var: item_secret_stat
+
+    - name: Read SSH configuration for hardening checks
+      ansible.builtin.slurp:
+        src: /etc/ssh/sshd_config
+      register: sshd_config_content
+
+    - name: Assert SSH root login and password authentication are disabled
+      ansible.builtin.assert:
+        that:
+          - (sshd_config_content['content'] | b64decode) is search('(?m)^[[:space:]]*PermitRootLogin[[:space:]]+no[[:space:]]*$')
+          - (sshd_config_content['content'] | b64decode) is search('(?m)^[[:space:]]*PasswordAuthentication[[:space:]]+no[[:space:]]*$')
+
+    - name: Inspect TLS certificate subjects
+      ansible.builtin.command:
+        argv:
+          - openssl
+          - x509
+          - -in
+          - "{{ item_cert['path'] }}"
+          - -noout
+          - -subject
+          - -dates
+      loop:
+        - path: /etc/ssl/certs/ci.cluster.local.crt
+          common_name: ci.cluster.local
+        - path: /etc/ssl/certs/status.cluster.local.crt
+          common_name: status.cluster.local
+        - path: /etc/ssl/certs/test.cluster.local.crt
+          common_name: test.cluster.local
+      loop_control:
+        loop_var: item_cert
+      changed_when: false
+      register: certificate_inspections
+
+    - name: Assert TLS certificate subjects
+      ansible.builtin.assert:
+        that:
+          - item_certificate['rc'] == 0
+          - item_certificate['stdout'] is search('CN[[:space:]]*=[[:space:]]*' ~ item_certificate['item']['common_name'])
+      loop: "{{ certificate_inspections['results'] }}"
+      loop_control:
+        loop_var: item_certificate
+
+    - name: Verify TLS private key ownership and mode
+      ansible.builtin.stat:
+        path: "{{ item_key['path'] }}"
+      loop:
+        - path: /etc/ssl/private/ci.cluster.local.key
+        - path: /etc/ssl/private/status.cluster.local.key
+        - path: /etc/ssl/private/test.cluster.local.key
+      loop_control:
+        loop_var: item_key
+      register: key_stats
+
+    - name: Assert TLS private key ownership and mode
+      ansible.builtin.assert:
+        that:
+          - item_key_stat['stat']['exists']
+          - item_key_stat['stat']['pw_name'] == 'root'
+          - item_key_stat['stat']['gr_name'] == 'ssl-cert'
+          - item_key_stat['stat']['mode'] == '0640'
+      loop: "{{ key_stats['results'] }}"
+      loop_control:
+        loop_var: item_key_stat
