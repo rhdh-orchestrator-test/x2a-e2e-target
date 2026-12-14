@@ -1,0 +1,208 @@
+---
+# Unsupported pre-flight checks: package listings, service-status output, nginx/fail2ban/UFW/sysctl/SSH
+# command output, configuration grep output, file listings, log tails, and TLS key modulus checks have
+# no explicit expected result in the pre-flight section. The Unix-socket check has no socket specified.
+- name: Verify nginx multisite pre-flight expectations
+  hosts: all
+  gather_facts: false
+  tasks:
+    - name: Check ci.cluster.local HTTP redirects to HTTPS
+      ansible.builtin.uri:
+        url: http://127.0.0.1/
+        headers:
+          Host: ci.cluster.local
+        follow_redirects: none
+        return_content: false
+        status_code: 301
+      register: ci_http_redirect
+
+    - name: Assert ci.cluster.local HTTP redirect location
+      ansible.builtin.assert:
+        that:
+          - ci_http_redirect.status == 301
+          - ci_http_redirect.location is match('^https://ci\\.cluster\\.local/')
+        fail_msg: ci.cluster.local HTTP did not return the expected HTTPS redirect.
+
+    - name: Check ci.cluster.local HTTPS serves static content
+      ansible.builtin.uri:
+        url: https://127.0.0.1/
+        headers:
+          Host: ci.cluster.local
+        validate_certs: false
+        return_content: true
+        status_code: 200
+      register: ci_https_response
+
+    - name: Assert ci.cluster.local HTTPS response contains content
+      ansible.builtin.assert:
+        that:
+          - ci_https_response.status == 200
+          - ci_https_response.content | length > 0
+        fail_msg: ci.cluster.local HTTPS did not return static content.
+
+    - name: Check ci.cluster.local certificate subject
+      ansible.builtin.command:
+        argv:
+          - openssl
+          - x509
+          - -in
+          - /etc/ssl/certs/ci.cluster.local.crt
+          - -noout
+          - -subject
+      register: ci_certificate_subject
+      changed_when: false
+
+    - name: Assert ci.cluster.local certificate common name
+      ansible.builtin.assert:
+        that:
+          - ci_certificate_subject.stdout is search('CN\\s*=\\s*ci\\.cluster\\.local')
+        fail_msg: ci.cluster.local certificate subject does not contain the expected common name.
+
+    - name: Resolve ci.cluster.local enabled site link
+      ansible.builtin.command:
+        argv:
+          - readlink
+          - -f
+          - /etc/nginx/sites-enabled/ci.cluster.local
+      register: ci_enabled_site
+      changed_when: false
+
+    - name: Assert ci.cluster.local enabled link target
+      ansible.builtin.assert:
+        that:
+          - ci_enabled_site.stdout == '/etc/nginx/sites-available/ci.cluster.local'
+        fail_msg: ci.cluster.local enabled link does not resolve to its available-site configuration.
+
+    - name: Check status.cluster.local HTTP redirects to HTTPS
+      ansible.builtin.uri:
+        url: http://127.0.0.1/
+        headers:
+          Host: status.cluster.local
+        follow_redirects: none
+        return_content: false
+        status_code: 301
+      register: status_http_redirect
+
+    - name: Assert status.cluster.local HTTP redirect location
+      ansible.builtin.assert:
+        that:
+          - status_http_redirect.status == 301
+          - status_http_redirect.location is match('^https://status\\.cluster\\.local/')
+        fail_msg: status.cluster.local HTTP did not return the expected HTTPS redirect.
+
+    - name: Check status.cluster.local HTTPS serves static content
+      ansible.builtin.uri:
+        url: https://127.0.0.1/
+        headers:
+          Host: status.cluster.local
+        validate_certs: false
+        return_content: true
+        status_code: 200
+      register: status_https_response
+
+    - name: Assert status.cluster.local HTTPS response contains content
+      ansible.builtin.assert:
+        that:
+          - status_https_response.status == 200
+          - status_https_response.content | length > 0
+        fail_msg: status.cluster.local HTTPS did not return static content.
+
+    - name: Check status.cluster.local certificate subject
+      ansible.builtin.command:
+        argv:
+          - openssl
+          - x509
+          - -in
+          - /etc/ssl/certs/status.cluster.local.crt
+          - -noout
+          - -subject
+      register: status_certificate_subject
+      changed_when: false
+
+    - name: Assert status.cluster.local certificate common name
+      ansible.builtin.assert:
+        that:
+          - status_certificate_subject.stdout is search('CN\\s*=\\s*status\\.cluster\\.local')
+        fail_msg: status.cluster.local certificate subject does not contain the expected common name.
+
+    - name: Resolve status.cluster.local enabled site link
+      ansible.builtin.command:
+        argv:
+          - readlink
+          - -f
+          - /etc/nginx/sites-enabled/status.cluster.local
+      register: status_enabled_site
+      changed_when: false
+
+    - name: Assert status.cluster.local enabled link target
+      ansible.builtin.assert:
+        that:
+          - status_enabled_site.stdout == '/etc/nginx/sites-available/status.cluster.local'
+        fail_msg: status.cluster.local enabled link does not resolve to its available-site configuration.
+
+    - name: Check test.cluster.local HTTP redirects to HTTPS
+      ansible.builtin.uri:
+        url: http://127.0.0.1/
+        headers:
+          Host: test.cluster.local
+        follow_redirects: none
+        return_content: false
+        status_code: 301
+      register: test_http_redirect
+
+    - name: Assert test.cluster.local HTTP redirect location
+      ansible.builtin.assert:
+        that:
+          - test_http_redirect.status == 301
+          - test_http_redirect.location is match('^https://test\\.cluster\\.local/')
+        fail_msg: test.cluster.local HTTP did not return the expected HTTPS redirect.
+
+    - name: Check test.cluster.local HTTPS serves static content
+      ansible.builtin.uri:
+        url: https://127.0.0.1/
+        headers:
+          Host: test.cluster.local
+        validate_certs: false
+        return_content: true
+        status_code: 200
+      register: test_https_response
+
+    - name: Assert test.cluster.local HTTPS response contains content
+      ansible.builtin.assert:
+        that:
+          - test_https_response.status == 200
+          - test_https_response.content | length > 0
+        fail_msg: test.cluster.local HTTPS did not return static content.
+
+    - name: Check test.cluster.local certificate subject
+      ansible.builtin.command:
+        argv:
+          - openssl
+          - x509
+          - -in
+          - /etc/ssl/certs/test.cluster.local.crt
+          - -noout
+          - -subject
+      register: test_certificate_subject
+      changed_when: false
+
+    - name: Assert test.cluster.local certificate common name
+      ansible.builtin.assert:
+        that:
+          - test_certificate_subject.stdout is search('CN\\s*=\\s*test\\.cluster\\.local')
+        fail_msg: test.cluster.local certificate subject does not contain the expected common name.
+
+    - name: Resolve test.cluster.local enabled site link
+      ansible.builtin.command:
+        argv:
+          - readlink
+          - -f
+          - /etc/nginx/sites-enabled/test.cluster.local
+      register: test_enabled_site
+      changed_when: false
+
+    - name: Assert test.cluster.local enabled link target
+      ansible.builtin.assert:
+        that:
+          - test_enabled_site.stdout == '/etc/nginx/sites-available/test.cluster.local'
+        fail_msg: test.cluster.local enabled link does not resolve to its available-site configuration.

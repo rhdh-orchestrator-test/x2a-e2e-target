@@ -1,0 +1,37 @@
+---
+argument_specs:
+  main:
+    short_description: Configure nginx with secure SSL-enabled static virtual hosts
+    description:
+      - Installs and configures nginx, fail2ban, UFW, kernel security settings, and self-signed certificates.
+      - Deploys three HTTPS static sites for ci.cluster.local, status.cluster.local, and test.cluster.local.
+    options:
+      nginx_multisite_security_fail2ban_enabled:
+        type: bool
+        required: false
+        default: true
+        description: Whether fail2ban protection is enabled.
+      nginx_multisite_security_ufw_enabled:
+        type: bool
+        required: false
+        default: true
+        description: Whether UFW firewall protection is enabled.
+      nginx_multisite_security_ssh_disable_root:
+        type: bool
+        required: false
+        default: true
+        description: Whether to disable SSH root login.
+      nginx_multisite_security_ssh_password_auth:
+        type: bool
+        required: false
+        default: false
+        description: Whether SSH password authentication is allowed.
+      nginx_multisite_secure_logging:
+        type: bool
+        required: false
+        default: true
+        description: Hide output for tasks that handle the AAP-provided site_token secret.
+      site_token:
+        type: str
+        required: true
+        description: AAP-provided secret token written to the nginx site token file; required on every role execution.
