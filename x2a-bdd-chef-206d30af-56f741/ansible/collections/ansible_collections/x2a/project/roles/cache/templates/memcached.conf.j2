@@ -1,0 +1,15 @@
+{% if ansible_os_family == 'Debian' %}
+-m {{ cache_memcached_memory }}
+-p {{ cache_memcached_port }}
+-U {{ cache_memcached_udp_port }}
+-l {{ cache_memcached_listen }}
+-c {{ cache_memcached_maxconn }}
+-u {{ cache_memcached_service_user }}
+{% else %}
+PORT="{{ cache_memcached_port }}"
+UDP_PORT="{{ cache_memcached_udp_port }}"
+USER="{{ cache_memcached_service_user }}"
+MAXCONN="{{ cache_memcached_maxconn }}"
+CACHESIZE="{{ cache_memcached_memory }}"
+OPTIONS="-l {{ cache_memcached_listen }} -U {{ cache_memcached_udp_port }}"
+{% endif %}
