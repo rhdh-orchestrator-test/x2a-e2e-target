@@ -1,0 +1,28 @@
+---
+- name: Configure Memcached service arguments  # noqa: L039 - option is defined by the Jinja for loops below
+  ansible.builtin.copy:
+    dest: /etc/memcached.conf
+    content: |
+      -m {{ cache_memcached_memory }}
+      -p {{ cache_memcached_port }}
+      -U {{ cache_memcached_udp_port }}
+      -l {{ cache_memcached_listen }}
+      -c {{ cache_memcached_maxconn }}
+      -u {{ cache_memcached_service_user }}
+      -I {{ cache_memcached_max_object_size }}
+      {% for option in cache_memcached_experimental_options %}
+      -o {{ option }}
+      {% endfor %}
+      {% for option in cache_memcached_extra_cli_options %}
+      {{ option }}
+      {% endfor %}
+    owner: root
+    group: root
+    mode: "0644"
+  notify: Restart memcached
+
+- name: Ensure Memcached service is enabled and started
+  ansible.builtin.service:
+    name: memcached
+    enabled: true
+    state: started
