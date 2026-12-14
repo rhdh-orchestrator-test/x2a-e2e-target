@@ -1,0 +1,131 @@
+---
+# Unsupported pre-flight checks: UDP socket inspection; effective Memcached settings and
+# protocol diagnostic; validated Redis unit discovery/status; Redis authentication; Redis
+# configuration field inspection; journal review; and platform-managed /run/redis ownership.
+- name: Verify cache pre-flight expectations
+  hosts: all
+  gather_facts: true
+  tasks:
+    - name: Check source cache recipe exists
+      ansible.builtin.stat:
+        path: cookbooks/cache/recipes/default.rb
+      register: cache_source_recipe
+
+    - name: Assert source cache recipe exists
+      ansible.builtin.assert:
+        that:
+          - cache_source_recipe.stat.exists
+          - cache_source_recipe.stat.isreg
+        fail_msg: "The cache source recipe is missing."
+
+    - name: Check Memcached dependency recipe exists
+      ansible.builtin.stat:
+        path: >-
+          migration-dependencies/cookbook_artifacts/memcached-7992788f1a376defb902059063f5295e37d281cb/recipes/default.rb
+      register: memcached_dependency_recipe
+
+    - name: Assert Memcached dependency recipe exists
+      ansible.builtin.assert:
+        that:
+          - memcached_dependency_recipe.stat.exists
+          - memcached_dependency_recipe.stat.isreg
+        fail_msg: "The Memcached dependency recipe is missing."
+
+    - name: Check Memcached package recipe exists
+      ansible.builtin.stat:
+        path: >-
+          migration-dependencies/cookbook_artifacts/memcached-7992788f1a376defb902059063f5295e37d281cb/recipes/_package.rb
+      register: memcached_package_recipe
+
+    - name: Assert Memcached package recipe exists
+      ansible.builtin.assert:
+        that:
+          - memcached_package_recipe.stat.exists
+          - memcached_package_recipe.stat.isreg
+        fail_msg: "The Memcached package recipe is missing."
+
+    - name: Check Memcached dependency attributes exist
+      ansible.builtin.stat:
+        path: >-
+          migration-dependencies/cookbook_artifacts/memcached-7992788f1a376defb902059063f5295e37d281cb/attributes/default.rb
+      register: memcached_dependency_attributes
+
+    - name: Assert Memcached dependency attributes exist
+      ansible.builtin.assert:
+        that:
+          - memcached_dependency_attributes.stat.exists
+          - memcached_dependency_attributes.stat.isreg
+        fail_msg: "The Memcached dependency attributes file is missing."
+
+    - name: Check Memcached service state
+      ansible.builtin.service_facts:
+
+    - name: Assert Memcached is enabled and active
+      ansible.builtin.assert:
+        that:
+          - "'memcached.service' in ansible_facts.services"
+          - ansible_facts.services['memcached.service']['status'] == 'enabled'
+          - ansible_facts.services['memcached.service']['state'] == 'running'
+        fail_msg: "The memcached service is not enabled and running."
+
+    - name: Check Memcached TCP endpoint
+      ansible.builtin.wait_for:
+        host: 127.0.0.1
+        port: 11211
+        state: started
+        timeout: 5
+
+    - name: Check Redis configuration file exists
+      ansible.builtin.stat:
+        path: /etc/redis/6379.conf
+      register: redis_configuration
+
+    - name: Assert Redis configuration file exists
+      ansible.builtin.assert:
+        that:
+          - redis_configuration.stat.exists
+          - redis_configuration.stat.isreg
+        fail_msg: "The Redis configuration file is missing."
+
+    - name: Check Redis replication directives are absent
+      ansible.builtin.slurp:
+        src: /etc/redis/6379.conf
+      register: redis_configuration_content
+
+    - name: Assert removed Redis replication directives are absent
+      ansible.builtin.assert:
+        that:
+          - >-
+            (redis_configuration_content.content | b64decode) is not
+            regex_search('(?m)^(replica-serve-stale-data|replica-read-only|repl-ping-replica-period|client-output-buffer-limit|replica-priority)')
+        fail_msg: "Unexpected Redis replication directives remain in the configuration."
+
+    - name: Check Redis log directory
+      ansible.builtin.stat:
+        path: /var/log/redis
+      register: redis_log_directory
+
+    - name: Assert Redis log directory state
+      ansible.builtin.assert:
+        that:
+          - redis_log_directory.stat.exists
+          - redis_log_directory.stat.isdir
+          - redis_log_directory.stat.mode == '0755'
+          - redis_log_directory.stat.pw_name == 'redis'
+          - redis_log_directory.stat.gr_name == 'redis'
+        fail_msg: "The Redis log directory does not have the expected state."
+
+    - name: Check active cache processes
+      ansible.builtin.command:
+        argv:
+          - ps
+          - aux
+      register: cache_processes
+      changed_when: false
+
+    - name: Assert one active Memcached and Redis process
+      ansible.builtin.assert:
+        that:
+          - "cache_processes.stdout | regex_findall('(?m)^.*[m]emcached.*$') | length == 1"
+          - "cache_processes.stdout | regex_findall('(?m)^.*[r]edis.*$') | length == 1"
+        fail_msg: "The expected active Memcached and Redis processes were not found."
