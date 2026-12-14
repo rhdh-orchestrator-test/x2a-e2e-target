@@ -1,0 +1,50 @@
+---
+argument_specs:
+  main:
+    short_description: Configure a secure nginx multisite HTTPS web server
+    description:
+      - Installs and configures nginx, security controls, self-signed certificates, and virtual hosts.
+    options:
+      nginx_multisite_ssl_certificate_path:
+        type: str
+        required: false
+        default: /etc/ssl/certs
+        description: Directory for site certificates.
+      nginx_multisite_ssl_private_key_path:
+        type: str
+        required: false
+        default: /etc/ssl/private
+        description: Directory for site private keys.
+      nginx_multisite_fail2ban_enabled:
+        type: bool
+        required: false
+        default: true
+        description: Whether to configure fail2ban.
+      nginx_multisite_ufw_enabled:
+        type: bool
+        required: false
+        default: true
+        description: Whether to configure and enable UFW.
+      nginx_multisite_ssh_disable_root:
+        type: bool
+        required: false
+        default: true
+        description: Whether to disable SSH root login.
+      nginx_multisite_ssh_password_auth:
+        type: bool
+        required: false
+        default: false
+        description: Whether SSH password authentication is allowed.
+      nginx_multisite_secure_logging:
+        type: bool
+        required: false
+        default: true
+        description: Hide output from tasks handling the site token.
+      nginx_multisite_sites:
+        type: dict
+        required: false
+        description: Mapping of site names to IDs, document roots, and SSL settings.
+      token:
+        type: str
+        required: true
+        description: AAP-provided nginx site token required to write the site secret.
