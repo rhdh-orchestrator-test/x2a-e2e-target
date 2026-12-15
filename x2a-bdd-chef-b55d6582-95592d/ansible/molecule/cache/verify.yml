@@ -1,0 +1,63 @@
+---
+# Unsupported pre-flight checks: OS and systemctl discovery have no stated expected
+# result; Memcached protocol/version output, Redis discovery/configuration/authentication,
+# and service logs likewise have no safely stated outcome or require an unverified
+# implementation and/or a protected credential. Memcached configuration flags and
+# conditional package-account/path checks are not asserted because their inspection
+# method is not specified and the package path is explicitly unverified.
+- name: Verify cache services
+  hosts: all
+  gather_facts: false
+  tasks:
+    - name: Collect service facts for the verified Memcached service
+      ansible.builtin.service_facts:
+
+    - name: Assert that Memcached is running and enabled
+      ansible.builtin.assert:
+        that:
+          - "'memcached.service' in ansible_facts['services']"
+          - ansible_facts['services']['memcached.service']['state'] == 'running'
+          - ansible_facts['services']['memcached.service']['status'] == 'enabled'
+        fail_msg: Memcached is not running and enabled.
+
+    - name: Check the verified Memcached TCP endpoint
+      ansible.builtin.command:
+        argv:
+          - ss
+          - -ltnp
+      register: memcached_tcp_sockets
+      changed_when: false
+
+    - name: Assert that Memcached listens on the requested TCP address and port
+      ansible.builtin.assert:
+        that:
+          - memcached_tcp_sockets['stdout'] is search('0\\.0\\.0\\.0:11211')
+        fail_msg: Memcached is not listening on 0.0.0.0:11211 over TCP.
+
+    - name: Check the verified Memcached UDP endpoint
+      ansible.builtin.command:
+        argv:
+          - ss
+          - -lunp
+      register: memcached_udp_sockets
+      changed_when: false
+
+    - name: Assert that Memcached listens on the requested UDP address and port
+      ansible.builtin.assert:
+        that:
+          - memcached_udp_sockets['stdout'] is search('0\\.0\\.0\\.0:11211')
+        fail_msg: Memcached is not listening on 0.0.0.0:11211 over UDP.
+
+    - name: Check for the verified Memcached process
+      ansible.builtin.command:
+        argv:
+          - ps
+          - aux
+      register: memcached_processes
+      changed_when: false
+
+    - name: Assert that the Memcached process is present
+      ansible.builtin.assert:
+        that:
+          - memcached_processes['stdout'] is search('[m]emcached')
+        fail_msg: The Memcached process is not present.
