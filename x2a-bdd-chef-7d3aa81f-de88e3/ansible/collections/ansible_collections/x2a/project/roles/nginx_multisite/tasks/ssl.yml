@@ -1,0 +1,67 @@
+---
+- name: Install SSL packages
+  ansible.builtin.package:
+    name:
+      - openssl
+      - ca-certificates
+    state: present
+
+- name: Create ssl-cert group
+  ansible.builtin.group:
+    name: ssl-cert
+    state: present
+
+- name: Create SSL certificate directory
+  ansible.builtin.file:
+    path: /etc/ssl/certs
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+
+- name: Create SSL private key directory
+  ansible.builtin.file:
+    path: /etc/ssl/private
+    state: directory
+    owner: root
+    group: ssl-cert
+    mode: "0710"
+
+- name: Check existing site certificates and keys
+  ansible.builtin.stat:
+    path: "{{ item_ssl['value']['certificate_path'] }}" # noqa: R114 - path from role-defined nginx_sites dict
+  when: item_ssl['value']['ssl_enabled']
+  loop: "{{ nginx_sites | dict2items }}"
+  loop_control:
+    loop_var: item_ssl
+  register: nginx_multisite_certificate_stats
+
+- name: Check existing site private keys
+  ansible.builtin.stat:
+    path: "{{ item_ssl_key['value']['key_file'] }}" # noqa: R114 - path from role-defined nginx_sites dict
+  when: item_ssl_key['value']['ssl_enabled']
+  loop: "{{ nginx_sites | dict2items }}"
+  loop_control:
+    loop_var: item_ssl_key
+  register: nginx_multisite_key_stats
+
+- name: Generate self-signed site certificates  # noqa: L039, R101 - stats are registered by preceding tasks; paths come from the role-defined nginx_sites dictionary
+  ansible.builtin.shell:
+    cmd: |
+      openssl req -x509 -nodes -days 365 -newkey rsa:2048 \
+        -keyout "{{ item_certificate['value']['key_file'] }}" \
+        -out "{{ item_certificate['value']['certificate_path'] }}" \
+        -subj "/C=US/ST=Example/L=Example/O=Example Org/OU=IT/CN={{ item_certificate['key'] }}/emailAddress=admin@example.com"
+      chmod 0640 "{{ item_certificate['value']['key_file'] }}"
+      chown root:ssl-cert "{{ item_certificate['value']['key_file'] }}"
+  when:
+    - item_certificate['value']['ssl_enabled']
+    - not (nginx_multisite_certificate_stats.results[item_certificate_index].stat.exists | default(false)) or not (nginx_multisite_key_stats.results[item_certificate_index].stat.exists | default(false))
+  loop: "{{ nginx_sites | dict2items }}"
+  loop_control:
+    loop_var: item_certificate
+    index_var: item_certificate_index
+  notify: Reload nginx
+  args:
+    executable: /bin/bash
+  changed_when: true  # noqa: M027 - module arguments are intentionally kept under args for shell executable compatibility
