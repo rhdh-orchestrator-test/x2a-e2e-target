@@ -1,0 +1,319 @@
+---
+# Unsupported pre-flight checks: protected application-role authentication, command output/version
+# inspection without a stated expected value, journal review, and HTTP response-body/status checks.
+- name: Verify FastAPI tutorial deployment
+  hosts: all
+  gather_facts: false
+  tasks:
+    - name: Gather service facts for PostgreSQL and FastAPI checks
+      ansible.builtin.service_facts:
+
+    - name: Assert PostgreSQL service is running and enabled
+      ansible.builtin.assert:
+        that:
+          - "'postgresql.service' in ansible_facts.services"
+          - "ansible_facts.services['postgresql.service']['state'] == 'running'"
+          - "ansible_facts.services['postgresql.service']['status'] == 'enabled'"
+        fail_msg: PostgreSQL is not running and enabled.
+
+    - name: Assert FastAPI service is running and enabled
+      ansible.builtin.assert:
+        that:
+          - "'fastapi-tutorial.service' in ansible_facts.services"
+          - "ansible_facts.services['fastapi-tutorial.service']['state'] == 'running'"
+          - "ansible_facts.services['fastapi-tutorial.service']['status'] == 'enabled'"
+        fail_msg: FastAPI service is not running and enabled.
+
+    - name: Check PostgreSQL port is listening
+      ansible.builtin.wait_for:
+        host: 127.0.0.1
+        port: 5432
+        state: started
+        timeout: 5
+
+    - name: Check FastAPI port is listening
+      ansible.builtin.wait_for:
+        host: 127.0.0.1
+        port: 8000
+        state: started
+        timeout: 5
+
+    - name: Check application directory
+      ansible.builtin.stat:
+        path: /opt/fastapi-tutorial
+      register: item_app_directory
+
+    - name: Assert application directory exists
+      ansible.builtin.assert:
+        that:
+          - item_app_directory.stat.exists
+          - item_app_directory.stat.isdir
+        fail_msg: The FastAPI application directory is missing.
+
+    - name: Check requirements file
+      ansible.builtin.stat:
+        path: /opt/fastapi-tutorial/requirements.txt
+      register: item_requirements
+
+    - name: Assert requirements file exists
+      ansible.builtin.assert:
+        that:
+          - item_requirements.stat.exists
+          - item_requirements.stat.isreg
+        fail_msg: The requirements file is missing.
+
+    - name: Check Python virtual environment
+      ansible.builtin.stat:
+        path: /opt/fastapi-tutorial/venv
+      register: item_virtualenv
+
+    - name: Assert Python virtual environment exists
+      ansible.builtin.assert:
+        that:
+          - item_virtualenv.stat.exists
+          - item_virtualenv.stat.isdir
+        fail_msg: The Python virtual environment is missing.
+
+    - name: Check virtual environment Python executable
+      ansible.builtin.stat:
+        path: /opt/fastapi-tutorial/venv/bin/python
+      register: item_python
+
+    - name: Assert virtual environment Python is executable
+      ansible.builtin.assert:
+        that:
+          - item_python.stat.exists
+          - item_python.stat.executable
+        fail_msg: The virtual environment Python executable is missing.
+
+    - name: Check virtual environment pip executable
+      ansible.builtin.stat:
+        path: /opt/fastapi-tutorial/venv/bin/pip
+      register: item_pip
+
+    - name: Assert virtual environment pip is executable
+      ansible.builtin.assert:
+        that:
+          - item_pip.stat.exists
+          - item_pip.stat.executable
+        fail_msg: The virtual environment pip executable is missing.
+
+    - name: Check Uvicorn executable
+      ansible.builtin.stat:
+        path: /opt/fastapi-tutorial/venv/bin/uvicorn
+      register: item_uvicorn
+
+    - name: Assert Uvicorn is executable
+      ansible.builtin.assert:
+        that:
+          - item_uvicorn.stat.exists
+          - item_uvicorn.stat.executable
+        fail_msg: The Uvicorn executable is missing.
+
+    - name: Run Python dependency consistency check
+      ansible.builtin.command:
+        argv:
+          - /opt/fastapi-tutorial/venv/bin/pip
+          - check
+      changed_when: false
+      register: item_pip_check
+
+    - name: Assert Python dependencies are consistent
+      ansible.builtin.assert:
+        that:
+          - item_pip_check.rc == 0
+        fail_msg: Python dependency check failed.
+
+    - name: Check environment file exists
+      ansible.builtin.stat:
+        path: /opt/fastapi-tutorial/.env
+      register: item_environment_file
+
+    - name: Assert environment file exists
+      ansible.builtin.assert:
+        that:
+          - item_environment_file.stat.exists
+          - item_environment_file.stat.isreg
+        fail_msg: The application environment file is missing.
+
+    - name: Check PROJECT_NAME environment setting without exposing file contents
+      ansible.builtin.command:
+        argv:
+          - grep
+          - -q
+          - '^PROJECT_NAME='
+          - /opt/fastapi-tutorial/.env
+      changed_when: false
+      register: item_project_name
+
+    - name: Assert PROJECT_NAME environment setting exists
+      ansible.builtin.assert:
+        that:
+          - item_project_name.rc == 0
+        fail_msg: PROJECT_NAME is missing from the environment file.
+
+    - name: Check API_VERSION environment setting without exposing file contents
+      ansible.builtin.command:
+        argv:
+          - grep
+          - -q
+          - '^API_VERSION='
+          - /opt/fastapi-tutorial/.env
+      changed_when: false
+      register: item_api_version
+
+    - name: Assert API_VERSION environment setting exists
+      ansible.builtin.assert:
+        that:
+          - item_api_version.rc == 0
+        fail_msg: API_VERSION is missing from the environment file.
+
+    - name: Check DATABASE_URL metadata without exposing its credential
+      ansible.builtin.command:
+        argv:
+          - grep
+          - -Eq
+          - '^DATABASE_URL=.*postgresql://fastapi:[^@]*@localhost:5432/fastapi_db'
+          - /opt/fastapi-tutorial/.env
+      changed_when: false
+      register: item_database_url
+
+    - name: Assert DATABASE_URL has the expected connection metadata
+      ansible.builtin.assert:
+        that:
+          - item_database_url.rc == 0
+        fail_msg: DATABASE_URL does not contain the expected database metadata.
+
+    - name: Check database version query
+      become: true
+      become_user: postgres
+      ansible.builtin.command:
+        argv:
+          - psql
+          - -d
+          - fastapi_db
+          - -c
+          - SELECT version();
+      changed_when: false
+      register: item_database_version
+
+    - name: Assert database version query succeeds
+      ansible.builtin.assert:
+        that:
+          - item_database_version.rc == 0
+        fail_msg: PostgreSQL version query failed.
+
+    - name: Check current database query
+      become: true
+      become_user: postgres
+      ansible.builtin.command:
+        argv:
+          - psql
+          - -d
+          - fastapi_db
+          - -c
+          - SELECT current_database();
+      changed_when: false
+      register: item_current_database
+
+    - name: Assert current database query succeeds
+      ansible.builtin.assert:
+        that:
+          - item_current_database.rc == 0
+        fail_msg: PostgreSQL current database query failed.
+
+    - name: Check current user query
+      become: true
+      become_user: postgres
+      ansible.builtin.command:
+        argv:
+          - psql
+          - -d
+          - fastapi_db
+          - -c
+          - SELECT current_user;
+      changed_when: false
+      register: item_current_user
+
+    - name: Assert current user query succeeds
+      ansible.builtin.assert:
+        that:
+          - item_current_user.rc == 0
+        fail_msg: PostgreSQL current user query failed.
+
+    - name: Check fastapi database exists
+      become: true
+      become_user: postgres
+      ansible.builtin.command:
+        argv:
+          - psql
+          - -tAc
+          - SELECT datname FROM pg_database WHERE datname='fastapi_db';
+      changed_when: false
+      register: item_database_name
+
+    - name: Assert fastapi database exists
+      ansible.builtin.assert:
+        that:
+          - item_database_name.stdout | trim == 'fastapi_db'
+        fail_msg: The fastapi_db database is missing.
+
+    - name: Check fastapi role exists
+      become: true
+      become_user: postgres
+      ansible.builtin.command:
+        argv:
+          - psql
+          - -tAc
+          - SELECT rolname FROM pg_roles WHERE rolname='fastapi';
+      changed_when: false
+      register: item_database_role
+
+    - name: Assert fastapi role exists
+      ansible.builtin.assert:
+        that:
+          - item_database_role.stdout | trim == 'fastapi'
+        fail_msg: The fastapi PostgreSQL role is missing.
+
+    - name: Check FastAPI unit metadata
+      ansible.builtin.command:
+        argv:
+          - systemctl
+          - show
+          - fastapi-tutorial
+          - --property=ActiveState
+          - --property=SubState
+          - --property=User
+          - --property=WorkingDirectory
+          - --property=ExecStart
+          - --property=Restart
+      changed_when: false
+      register: item_service_metadata
+
+    - name: Assert FastAPI unit metadata
+      ansible.builtin.assert:
+        that:
+          - "'ActiveState=active' in item_service_metadata.stdout"
+          - "'SubState=running' in item_service_metadata.stdout"
+          - "'User=root' in item_service_metadata.stdout"
+          - "'WorkingDirectory=/opt/fastapi-tutorial' in item_service_metadata.stdout"
+          - "'/opt/fastapi-tutorial/venv/bin/uvicorn' in item_service_metadata.stdout"
+          - "'app.main:app' in item_service_metadata.stdout"
+          - "'0.0.0.0:8000' in item_service_metadata.stdout"
+          - "'Restart=always' in item_service_metadata.stdout"
+        fail_msg: FastAPI unit metadata does not match the expected configuration.
+
+    - name: Verify FastAPI systemd unit syntax
+      ansible.builtin.command:
+        argv:
+          - systemd-analyze
+          - verify
+          - /etc/systemd/system/fastapi-tutorial.service
+      changed_when: false
+      register: item_unit_verify
+
+    - name: Assert FastAPI systemd unit is valid
+      ansible.builtin.assert:
+        that:
+          - item_unit_verify.rc == 0
+        fail_msg: FastAPI systemd unit verification failed.
