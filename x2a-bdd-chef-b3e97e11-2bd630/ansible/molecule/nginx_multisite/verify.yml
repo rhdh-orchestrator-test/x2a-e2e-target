@@ -1,0 +1,380 @@
+---
+# Unsupported pre-flight checks: certificate validity dates and kernel values (including
+# the configured IPv6 setting) have no explicit expected values in the migration plan.
+- name: Verify nginx multisite pre-flight expectations
+  hosts: all
+  gather_facts: false
+  tasks:
+    - name: Collect service states
+      ansible.builtin.service_facts:
+
+    - name: Assert nginx and fail2ban are active and enabled
+      ansible.builtin.assert:
+        that:
+          - "ansible_facts['services']['nginx.service']['state'] == 'running'"
+          - "ansible_facts['services']['nginx.service']['status'] == 'enabled'"
+          - "ansible_facts['services']['fail2ban.service']['state'] == 'running'"
+          - "ansible_facts['services']['fail2ban.service']['status'] == 'enabled'"
+        fail_msg: nginx and fail2ban must be active and enabled.
+
+    - name: Check sshd is active
+      ansible.builtin.command:
+        argv: [systemctl, is-active, sshd]
+      register: item_sshd_active
+      changed_when: false
+
+    - name: Assert sshd is active
+      ansible.builtin.assert:
+        that:
+          - item_sshd_active['rc'] == 0
+          - item_sshd_active['stdout'] | trim == 'active'
+        fail_msg: sshd must be active.
+
+    - name: Check nginx configuration
+      ansible.builtin.command:
+        argv: [nginx, -t]
+      register: item_nginx_test
+      changed_when: false
+
+    - name: Assert nginx configuration is valid
+      ansible.builtin.assert:
+        that: item_nginx_test['rc'] == 0
+        fail_msg: nginx -t must succeed.
+
+    - name: Dump nginx configuration
+      ansible.builtin.command:
+        argv: [nginx, -T]
+      register: item_nginx_dump
+      changed_when: false
+
+    - name: Assert configured sites and listeners are present
+      ansible.builtin.assert:
+        that:
+          - "'ci.cluster.local' in item_nginx_dump['stdout']"
+          - "'status.cluster.local' in item_nginx_dump['stdout']"
+          - "'test.cluster.local' in item_nginx_dump['stdout']"
+          - "'listen 80' in item_nginx_dump['stdout']"
+          - "'listen 443' in item_nginx_dump['stdout']"
+        fail_msg: nginx must contain all three sites and HTTP/HTTPS listeners.
+
+    - name: Check HTTP redirect for each site
+      ansible.builtin.uri:
+        url: http://127.0.0.1/
+        headers:
+          Host: "{{ item_http_site['name'] }}"
+        follow_redirects: none
+        status_code: [301, 302]
+      register: item_http_redirect
+      loop:
+        - name: ci.cluster.local
+          location: https://ci.cluster.local/
+        - name: status.cluster.local
+          location: https://status.cluster.local/
+        - name: test.cluster.local
+          location: https://test.cluster.local/
+      loop_control:
+        loop_var: item_http_site
+
+    - name: Assert HTTP redirects target the corresponding HTTPS URL
+      ansible.builtin.assert:
+        that:
+          - item_http_redirect['results'][item_http_index]['location'] == item_http_site['location']
+        fail_msg: Each HTTP site must redirect to its corresponding HTTPS URL.
+      loop:
+        - name: ci.cluster.local
+          location: https://ci.cluster.local/
+        - name: status.cluster.local
+          location: https://status.cluster.local/
+        - name: test.cluster.local
+          location: https://test.cluster.local/
+      loop_control:
+        loop_var: item_http_site
+        index_var: item_http_index
+
+    - name: Check HTTPS response and content for each site
+      ansible.builtin.uri:
+        url: https://127.0.0.1/
+        headers:
+          Host: "{{ item_https_site['name'] }}"
+        validate_certs: false
+        return_content: true
+        status_code: 200
+      register: item_https_response
+      loop:
+        - name: ci.cluster.local
+        - name: status.cluster.local
+        - name: test.cluster.local
+      loop_control:
+        loop_var: item_https_site
+
+    - name: Assert HTTPS checks succeeded
+      ansible.builtin.assert:
+        that: item_https_response['results'][item_https_index]['status'] == 200
+        fail_msg: HTTPS must return a successful response for each site.
+      loop:
+        - name: ci.cluster.local
+        - name: status.cluster.local
+        - name: test.cluster.local
+      loop_control:
+        loop_var: item_https_site
+        index_var: item_https_index
+
+    - name: Check certificate subject and issuer
+      ansible.builtin.command:
+        argv:
+          - openssl
+          - x509
+          - -in
+          - "{{ item_certificate['path'] }}"
+          - -noout
+          - -subject
+          - -issuer
+      register: item_certificate_check
+      changed_when: false
+      loop:
+        - name: ci.cluster.local
+          path: /etc/ssl/certs/ci.cluster.local.crt
+        - name: status.cluster.local
+          path: /etc/ssl/certs/status.cluster.local.crt
+        - name: test.cluster.local
+          path: /etc/ssl/certs/test.cluster.local.crt
+      loop_control:
+        loop_var: item_certificate
+
+    - name: Assert certificates match site names and are self-signed
+      ansible.builtin.assert:
+        that:
+          - item_certificate_check['results'][item_certificate_index]['stdout'] is search('subject=.*' ~ item_certificate['name'])
+          - item_certificate_check['results'][item_certificate_index]['stdout'] is search('issuer=.*' ~ item_certificate['name'])
+        fail_msg: Each certificate must match its site name and be self-signed.
+      loop:
+        - name: ci.cluster.local
+          path: /etc/ssl/certs/ci.cluster.local.crt
+        - name: status.cluster.local
+          path: /etc/ssl/certs/status.cluster.local.crt
+        - name: test.cluster.local
+          path: /etc/ssl/certs/test.cluster.local.crt
+      loop_control:
+        loop_var: item_certificate
+        index_var: item_certificate_index
+
+    - name: Collect private-key metadata
+      ansible.builtin.stat:
+        path: "{{ item_key['path'] }}"
+      register: item_key_stat
+      loop:
+        - path: /etc/ssl/private/ci.cluster.local.key
+        - path: /etc/ssl/private/status.cluster.local.key
+        - path: /etc/ssl/private/test.cluster.local.key
+      loop_control:
+        loop_var: item_key
+
+    - name: Assert private-key ownership and permissions
+      ansible.builtin.assert:
+        that:
+          - item_key_stat['results'][item_key_index]['stat']['pw_name'] == 'root'
+          - item_key_stat['results'][item_key_index]['stat']['gr_name'] == 'ssl-cert'
+          - item_key_stat['results'][item_key_index]['stat']['mode'] == '0640'
+        fail_msg: Private keys must be owned by root:ssl-cert with mode 0640.
+      loop:
+        - path: /etc/ssl/private/ci.cluster.local.key
+        - path: /etc/ssl/private/status.cluster.local.key
+        - path: /etc/ssl/private/test.cluster.local.key
+      loop_control:
+        loop_var: item_key
+        index_var: item_key_index
+
+    - name: Collect web root and index metadata
+      ansible.builtin.stat:
+        path: "{{ item_web_path['path'] }}"
+      register: item_web_stat
+      loop:
+        - path: /var/www/ci.cluster.local
+          mode: '0755'
+        - path: /var/www/ci.cluster.local/index.html
+          mode: '0644'
+        - path: /var/www/status.cluster.local
+          mode: '0755'
+        - path: /var/www/status.cluster.local/index.html
+          mode: '0644'
+        - path: /var/www/test.cluster.local
+          mode: '0755'
+        - path: /var/www/test.cluster.local/index.html
+          mode: '0644'
+      loop_control:
+        loop_var: item_web_path
+
+    - name: Assert web root and index ownership and permissions
+      ansible.builtin.assert:
+        that:
+          - item_web_stat['results'][item_web_index]['stat']['pw_name'] == 'nginx'
+          - item_web_stat['results'][item_web_index]['stat']['gr_name'] == 'nginx'
+          - item_web_stat['results'][item_web_index]['stat']['mode'] == item_web_path['mode']
+        fail_msg: Web roots and index files must have the expected nginx ownership and mode.
+      loop:
+        - path: /var/www/ci.cluster.local
+          mode: '0755'
+        - path: /var/www/ci.cluster.local/index.html
+          mode: '0644'
+        - path: /var/www/status.cluster.local
+          mode: '0755'
+        - path: /var/www/status.cluster.local/index.html
+          mode: '0644'
+        - path: /var/www/test.cluster.local
+          mode: '0755'
+        - path: /var/www/test.cluster.local/index.html
+          mode: '0644'
+      loop_control:
+        loop_var: item_web_path
+        index_var: item_web_index
+
+    - name: Collect enabled-site links and default-site metadata
+      ansible.builtin.stat:
+        path: "{{ item_link['path'] }}"
+        follow: false
+      register: item_link_stat
+      loop:
+        - path: /etc/nginx/sites-enabled/ci.cluster.local
+          target: /etc/nginx/sites-available/ci.cluster.local
+        - path: /etc/nginx/sites-enabled/status.cluster.local
+          target: /etc/nginx/sites-available/status.cluster.local
+        - path: /etc/nginx/sites-enabled/test.cluster.local
+          target: /etc/nginx/sites-available/test.cluster.local
+        - path: /etc/nginx/sites-enabled/default
+          absent: true
+      loop_control:
+        loop_var: item_link
+
+    - name: Assert enabled-site links and default-site removal
+      ansible.builtin.assert:
+        that: >-
+          (item_link['absent'] | default(false) and not item_link_stat['results'][item_link_index]['stat']['exists']) or
+          (item_link_stat['results'][item_link_index]['stat']['islnk'] and
+          item_link_stat['results'][item_link_index]['stat']['lnk_source'] == item_link['target'])
+        fail_msg: Enabled-site links must target matching configurations and the default link must be absent.
+      loop:
+        - path: /etc/nginx/sites-enabled/ci.cluster.local
+          target: /etc/nginx/sites-available/ci.cluster.local
+        - path: /etc/nginx/sites-enabled/status.cluster.local
+          target: /etc/nginx/sites-available/status.cluster.local
+        - path: /etc/nginx/sites-enabled/test.cluster.local
+          target: /etc/nginx/sites-available/test.cluster.local
+        - path: /etc/nginx/sites-enabled/default
+          absent: true
+      loop_control:
+        loop_var: item_link
+        index_var: item_link_index
+
+    - name: Collect secret metadata without reading token contents
+      ansible.builtin.stat:
+        path: "{{ item_secret['path'] }}"
+      register: item_secret_stat
+      loop:
+        - path: /etc/nginx/secrets
+          mode: '0700'
+          directory: true
+        - path: /etc/nginx/secrets/site_token
+          mode: '0600'
+          directory: false
+      loop_control:
+        loop_var: item_secret
+
+    - name: Assert secret metadata and non-empty token file
+      ansible.builtin.assert:
+        that:
+          - item_secret_stat['results'][item_secret_index]['stat']['pw_name'] == 'root'
+          - item_secret_stat['results'][item_secret_index]['stat']['gr_name'] == 'root'
+          - item_secret_stat['results'][item_secret_index]['stat']['mode'] == item_secret['mode']
+          - item_secret_stat['results'][item_secret_index]['stat']['isdir'] == item_secret['directory']
+          - item_secret['directory'] or item_secret_stat['results'][item_secret_index]['stat']['size'] > 0
+        fail_msg: Secret directory and token file metadata must match the pre-flight expectations.
+      loop:
+        - path: /etc/nginx/secrets
+          mode: '0700'
+          directory: true
+        - path: /etc/nginx/secrets/site_token
+          mode: '0600'
+          directory: false
+      loop_control:
+        loop_var: item_secret
+        index_var: item_secret_index
+
+    - name: Check UFW status
+      ansible.builtin.command:
+        argv: [ufw, status, verbose]
+      register: item_ufw_status
+      changed_when: false
+
+    - name: Assert UFW is active with required policy and ports
+      ansible.builtin.assert:
+        that:
+          - item_ufw_status['rc'] == 0
+          - "'Status: active' in item_ufw_status['stdout']"
+          - "'Default: deny (incoming)' in item_ufw_status['stdout']"
+          - item_ufw_status['stdout'] is search('22')
+          - item_ufw_status['stdout'] is search('80')
+          - item_ufw_status['stdout'] is search('443')
+        fail_msg: UFW must be active, deny incoming traffic, and allow ports 22, 80, and 443.
+
+    - name: Check configured Fail2ban jails
+      ansible.builtin.command:
+        argv: [fail2ban-client, status, "{{ item_jail['name'] }}"]
+      register: item_jail_status
+      changed_when: false
+      loop:
+        - name: sshd
+        - name: nginx-http-auth
+        - name: nginx-limit-req
+        - name: nginx-botsearch
+      loop_control:
+        loop_var: item_jail
+
+    - name: Assert configured Fail2ban jails are active
+      ansible.builtin.assert:
+        that: item_jail_status['results'][item_jail_index]['rc'] == 0
+        fail_msg: Configured Fail2ban jails must be active.
+      loop:
+        - name: sshd
+        - name: nginx-http-auth
+        - name: nginx-limit-req
+        - name: nginx-botsearch
+      loop_control:
+        loop_var: item_jail
+        index_var: item_jail_index
+
+    - name: Check SSH hardening directives
+      ansible.builtin.command:
+        argv: [grep, -E, "{{ item_ssh['pattern'] }}", /etc/ssh/sshd_config]
+      register: item_ssh_check
+      changed_when: false
+      loop:
+        - pattern: '^PermitRootLogin no$'
+        - pattern: '^PasswordAuthentication no$'
+      loop_control:
+        loop_var: item_ssh
+
+    - name: Assert SSH hardening directives are present
+      ansible.builtin.assert:
+        that: item_ssh_check['results'][item_ssh_index]['rc'] == 0
+        fail_msg: SSH root login and password authentication must be disabled.
+      loop:
+        - pattern: '^PermitRootLogin no$'
+        - pattern: '^PasswordAuthentication no$'
+      loop_control:
+        loop_var: item_ssh
+        index_var: item_ssh_index
+
+    - name: Check network listeners
+      ansible.builtin.command:
+        argv: [ss, -tlnp]
+      register: item_listener_check
+      changed_when: false
+
+    - name: Assert SSH, HTTP, and HTTPS listeners are present
+      ansible.builtin.assert:
+        that:
+          - item_listener_check['rc'] == 0
+          - item_listener_check['stdout'] is search(':80')
+          - item_listener_check['stdout'] is search(':443')
+          - item_listener_check['stdout'] is search(':22')
+        fail_msg: SSH, HTTP, and HTTPS listeners must be present.
