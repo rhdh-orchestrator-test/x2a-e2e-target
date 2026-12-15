@@ -1,0 +1,100 @@
+---
+- name: Install security packages
+  ansible.builtin.package:
+    name:
+      - fail2ban
+      - ufw
+    state: present
+
+- name: Check SSH daemon configuration and services
+  block:
+    - name: Check for SSH daemon configuration
+      ansible.builtin.stat:
+        path: /etc/ssh/sshd_config
+      register: nginx_multisite_sshd_config
+
+    - name: Gather service facts for SSH daemon
+      ansible.builtin.service_facts:
+
+- name: Enable and start fail2ban
+  ansible.builtin.service:
+    name: fail2ban
+    enabled: true
+    state: started
+  when: nginx_multisite_fail2ban_enabled | bool
+
+- name: Render fail2ban configuration
+  ansible.builtin.template:
+    src: fail2ban.jail.local.j2
+    dest: /etc/fail2ban/jail.local
+    mode: "0644"
+    backup: true
+  notify: Restart fail2ban
+  when: nginx_multisite_fail2ban_enabled | bool
+
+- name: Set UFW default deny policy
+  ansible.builtin.command:
+    cmd: ufw --force default deny
+  changed_when: "'Default: deny' not in nginx_multisite_ufw_default.stdout"
+  register: nginx_multisite_ufw_default
+  when: nginx_multisite_ufw_enabled | bool
+
+- name: Allow SSH through UFW
+  ansible.builtin.command:
+    cmd: ufw allow ssh
+  changed_when: "'Skipping' not in nginx_multisite_ufw_ssh.stdout"
+  register: nginx_multisite_ufw_ssh
+  when: nginx_multisite_ufw_enabled | bool
+
+- name: Allow HTTP through UFW
+  ansible.builtin.command:
+    cmd: ufw allow http
+  changed_when: "'Skipping' not in nginx_multisite_ufw_http.stdout"
+  register: nginx_multisite_ufw_http
+  when: nginx_multisite_ufw_enabled | bool
+
+- name: Allow HTTPS through UFW
+  ansible.builtin.command:
+    cmd: ufw allow https
+  changed_when: "'Skipping' not in nginx_multisite_ufw_https.stdout"
+  register: nginx_multisite_ufw_https
+  when: nginx_multisite_ufw_enabled | bool
+
+- name: Enable UFW
+  ansible.builtin.command:
+    cmd: ufw --force enable
+  changed_when: "'Firewall is active' in nginx_multisite_ufw_enable.stdout"
+  register: nginx_multisite_ufw_enable
+  when: nginx_multisite_ufw_enabled | bool
+
+- name: Render kernel security configuration
+  ansible.builtin.template:
+    src: sysctl-security.conf.j2
+    dest: /etc/sysctl.d/99-security.conf
+    mode: "0644"
+    backup: true
+  notify: Reload security sysctl settings
+
+- name: Disable root SSH login  # noqa: L039 - registered by the preceding SSH configuration check
+  ansible.builtin.lineinfile:
+    path: /etc/ssh/sshd_config
+    regexp: ^#?PermitRootLogin
+    line: PermitRootLogin no
+    mode: "0600"
+    create: false
+  when:
+    - nginx_multisite_ssh_disable_root | bool
+    - nginx_multisite_sshd_config.stat.exists
+  notify: Restart sshd
+
+- name: Disable SSH password authentication  # noqa: L039 - registered by the preceding SSH configuration check
+  ansible.builtin.lineinfile:
+    path: /etc/ssh/sshd_config
+    regexp: ^#?PasswordAuthentication
+    line: PasswordAuthentication no
+    mode: "0600"
+    create: false
+  when:
+    - not nginx_multisite_ssh_password_auth | bool
+    - nginx_multisite_sshd_config.stat.exists
+  notify: Restart sshd

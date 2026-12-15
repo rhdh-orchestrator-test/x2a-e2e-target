@@ -1,0 +1,282 @@
+---
+# Unsupported pre-flight expectations: exact certificate validity duration, exact kernel
+# sysctl values, response bodies, complete UFW rule text, and detailed log correlation
+# have no literal expected values suitable for a safe assertion. The token is not read.
+- name: Verify nginx multisite pre-flight expectations
+  hosts: all
+  gather_facts: true
+  tasks:
+    - name: Gather service state
+      ansible.builtin.service_facts:
+
+    - name: Assert nginx and fail2ban are enabled and active
+      ansible.builtin.assert:
+        that:
+          - ansible_facts['services']['nginx.service']['state'] == 'running'
+          - ansible_facts['services']['nginx.service']['status'] == 'enabled'
+          - ansible_facts['services']['fail2ban.service']['state'] == 'running'
+          - ansible_facts['services']['fail2ban.service']['status'] == 'enabled'
+        fail_msg: "nginx and fail2ban are not enabled and active."
+
+    - name: Assert SSH remains active
+      ansible.builtin.assert:
+        that:
+          - >-
+            ('sshd.service' in ansible_facts['services'] and
+            ansible_facts['services']['sshd.service']['state'] == 'running') or
+            ('ssh.service' in ansible_facts['services'] and
+            ansible_facts['services']['ssh.service']['state'] == 'running')
+        fail_msg: "The SSH service is not active."
+
+    - name: Gather installed package facts
+      ansible.builtin.package_facts:
+        manager: auto
+
+    - name: Assert required packages are installed
+      ansible.builtin.assert:
+        that:
+          - item_package in ansible_facts['packages']
+        fail_msg: "A required package is not installed."
+      loop:
+        - nginx
+        - fail2ban
+        - ufw
+        - openssl
+        - ca-certificates
+      loop_control:
+        loop_var: item_package
+
+    - name: Validate nginx configuration
+      ansible.builtin.command:
+        argv: [nginx, -t]
+      register: nginx_config_test
+      changed_when: false
+
+    - name: Assert nginx configuration is valid
+      ansible.builtin.assert:
+        that:
+          - nginx_config_test['rc'] == 0
+        fail_msg: "nginx configuration validation failed."
+
+    - name: Dump nginx configuration
+      ansible.builtin.command:
+        argv: [nginx, -T]
+      register: nginx_config_dump
+      changed_when: false
+
+    - name: Assert configured site names are present in nginx configuration
+      ansible.builtin.assert:
+        that:
+          - item_site in nginx_config_dump['stdout']
+        fail_msg: "A configured site name is missing from nginx configuration."
+      loop:
+        - ci.cluster.local
+        - status.cluster.local
+        - test.cluster.local
+      loop_control:
+        loop_var: item_site
+
+    - name: Verify nginx listeners
+      ansible.builtin.wait_for:
+        host: 127.0.0.1
+        port: "{{ item_listener }}"
+        state: started
+        timeout: 5
+      loop:
+        - 80
+        - 443
+      loop_control:
+        loop_var: item_listener
+
+    - name: Read UFW status
+      ansible.builtin.command:
+        argv: [ufw, status, verbose]
+      register: ufw_status
+      changed_when: false
+
+    - name: Assert UFW policy and required ports
+      ansible.builtin.assert:
+        that:
+          - "'Status: active' in ufw_status['stdout']"
+          - "'Default: deny' in ufw_status['stdout']"
+          - "'22' in ufw_status['stdout']"
+          - "'80' in ufw_status['stdout']"
+          - "'443' in ufw_status['stdout']"
+        fail_msg: "UFW is not active with the required policy and ports."
+
+    - name: Read SSH hardening directives
+      ansible.builtin.command:
+        argv: [grep, -E, 'PermitRootLogin|PasswordAuthentication', /etc/ssh/sshd_config]
+      register: ssh_hardening
+      changed_when: false
+
+    - name: Assert SSH hardening directives
+      ansible.builtin.assert:
+        that:
+          - ssh_hardening['rc'] == 0
+          - ssh_hardening['stdout'] is search('(?m)^PermitRootLogin\\s+no\\s*$')
+          - ssh_hardening['stdout'] is search('(?m)^PasswordAuthentication\\s+no\\s*$')
+        fail_msg: "Required SSH hardening directives are missing."
+
+    - name: Check configured fail2ban jails
+      ansible.builtin.command:
+        argv: [fail2ban-client, status, "{{ item_jail }}"]
+      register: fail2ban_jails
+      changed_when: false
+      loop:
+        - sshd
+        - nginx-http-auth
+        - nginx-limit-req
+        - nginx-botsearch
+      loop_control:
+        loop_var: item_jail
+
+    - name: Assert configured fail2ban jails are loaded
+      ansible.builtin.assert:
+        that:
+          - item_jail_result['rc'] == 0
+        fail_msg: "A configured fail2ban jail is not loaded."
+      loop: "{{ fail2ban_jails['results'] }}"
+      loop_control:
+        loop_var: item_jail_result
+
+    - name: Check required deployed files
+      ansible.builtin.stat:
+        path: "{{ item_required_path }}"
+        follow: false
+      register: required_files
+      loop:
+        - /etc/nginx/nginx.conf
+        - /etc/nginx/conf.d/security.conf
+        - /etc/nginx/secrets/site_token
+        - /etc/fail2ban/jail.local
+        - /etc/sysctl.d/99-security.conf
+        - /etc/nginx/sites-available/ci.cluster.local
+        - /etc/nginx/sites-available/status.cluster.local
+        - /etc/nginx/sites-available/test.cluster.local
+        - /etc/nginx/sites-enabled/ci.cluster.local
+        - /etc/nginx/sites-enabled/status.cluster.local
+        - /etc/nginx/sites-enabled/test.cluster.local
+        - /etc/ssl/certs/ci.cluster.local.crt
+        - /etc/ssl/certs/status.cluster.local.crt
+        - /etc/ssl/certs/test.cluster.local.crt
+        - /etc/ssl/private/ci.cluster.local.key
+        - /etc/ssl/private/status.cluster.local.key
+        - /etc/ssl/private/test.cluster.local.key
+        - /var/www/ci.cluster.local/index.html
+        - /var/www/status.cluster.local/index.html
+        - /var/www/test.cluster.local/index.html
+      loop_control:
+        loop_var: item_required_path
+
+    - name: Assert required deployed files exist
+      ansible.builtin.assert:
+        that:
+          - item_required_file['stat']['exists']
+        fail_msg: "A required deployed file is missing."
+      loop: "{{ required_files['results'] }}"
+      loop_control:
+        loop_var: item_required_file
+
+    - name: Check token metadata without reading its contents
+      ansible.builtin.stat:
+        path: /etc/nginx/secrets/site_token
+        follow: false
+      register: token_file
+
+    - name: Assert token metadata and non-empty content
+      ansible.builtin.assert:
+        that:
+          - token_file['stat']['pw_name'] == 'root'
+          - token_file['stat']['gr_name'] == 'root'
+          - token_file['stat']['mode'] == '0600'
+          - token_file['stat']['size'] > 0
+        fail_msg: "The nginx token file metadata or presence is incorrect."
+
+    - name: Check private-key metadata
+      ansible.builtin.stat:
+        path: "{{ item_key['path'] }}"
+        follow: false
+      register: private_keys
+      loop:
+        - path: /etc/ssl/private/ci.cluster.local.key
+        - path: /etc/ssl/private/status.cluster.local.key
+        - path: /etc/ssl/private/test.cluster.local.key
+      loop_control:
+        loop_var: item_key
+
+    - name: Assert private-key ownership and permissions
+      ansible.builtin.assert:
+        that:
+          - item_private_key['stat']['pw_name'] == 'root'
+          - item_private_key['stat']['gr_name'] == 'ssl-cert'
+          - item_private_key['stat']['mode'] == '0640'
+        fail_msg: "A private key has incorrect ownership or permissions."
+      loop: "{{ private_keys['results'] }}"
+      loop_control:
+        loop_var: item_private_key
+
+    - name: Inspect certificate subject and issuer
+      ansible.builtin.command:
+        argv:
+          - openssl
+          - x509
+          - -in
+          - "{{ item_certificate['path'] }}"
+          - -noout
+          - -subject
+          - -issuer
+          - -dates
+      register: certificates
+      changed_when: false
+      loop:
+        - path: /etc/ssl/certs/ci.cluster.local.crt
+          hostname: ci.cluster.local
+        - path: /etc/ssl/certs/status.cluster.local.crt
+          hostname: status.cluster.local
+        - path: /etc/ssl/certs/test.cluster.local.crt
+          hostname: test.cluster.local
+      loop_control:
+        loop_var: item_certificate
+
+    - name: Assert certificates are readable, self-signed, and named correctly
+      ansible.builtin.assert:
+        that:
+          - item_certificate_result['rc'] == 0
+          - item_certificate_result['stdout'] is search(item_certificate_result['item']['hostname'])
+          - item_certificate_result['stdout'] is search('subject=.*' ~ item_certificate_result['item']['hostname'])
+          - item_certificate_result['stdout'] is search('issuer=.*' ~ item_certificate_result['item']['hostname'])
+        fail_msg: "A configured certificate is invalid, not self-signed, or has the wrong hostname."
+      loop: "{{ certificates['results'] }}"
+      loop_control:
+        loop_var: item_certificate_result
+
+    - name: Verify HTTP redirects for each site
+      ansible.builtin.uri:
+        url: http://127.0.0.1/
+        headers:
+          Host: "{{ item_http_site }}"
+        follow_redirects: none
+        return_content: false
+        status_code: 301
+      loop:
+        - ci.cluster.local
+        - status.cluster.local
+        - test.cluster.local
+      loop_control:
+        loop_var: item_http_site
+
+    - name: Verify HTTPS response for each site
+      ansible.builtin.uri:
+        url: https://127.0.0.1:443/
+        headers:
+          Host: "{{ item_https_site }}"
+        validate_certs: false
+        return_content: false
+        status_code: 200
+      loop:
+        - ci.cluster.local
+        - status.cluster.local
+        - test.cluster.local
+      loop_control:
+        loop_var: item_https_site
