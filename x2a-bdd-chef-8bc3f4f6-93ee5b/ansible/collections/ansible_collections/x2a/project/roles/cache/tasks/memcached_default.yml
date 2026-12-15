@@ -1,0 +1,19 @@
+---
+- name: Install Memcached
+  ansible.builtin.package:
+    name: memcached
+    state: present
+
+- name: Configure Memcached service
+  ansible.builtin.template:
+    src: "{{ 'memcached.conf.debian.j2' if ansible_facts.os_family == 'Debian' else 'memcached.conf.j2' }}"
+    dest: "{{ '/etc/memcached.conf' if ansible_facts.os_family == 'Debian' else '/etc/sysconfig/memcached' }}"
+    mode: "0644"
+    backup: true
+  notify: Restart Memcached
+
+- name: Ensure Memcached service is enabled and started
+  ansible.builtin.service:
+    name: memcached
+    enabled: true
+    state: started

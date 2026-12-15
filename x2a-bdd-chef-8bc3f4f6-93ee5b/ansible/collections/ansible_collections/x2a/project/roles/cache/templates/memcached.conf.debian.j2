@@ -1,0 +1,11 @@
+-p {{ cache_memcached_port }}
+-U {{ cache_memcached_udp_port }}
+-u {{ cache_memcached_service_user }}
+-c {{ cache_memcached_maxconn }}
+-m {{ cache_memcached_memory }}
+-l {{ cache_memcached_listen }}
+-I {{ cache_memcached_max_object_size }}
+-R {{ cache_memcached_ulimit }}{% if cache_memcached_threads is not none %}
+-t {{ cache_memcached_threads }}{% endif %}{% for option in cache_memcached_experimental_options %}
+{{ option }}{% endfor %}{% for option in cache_memcached_extra_cli_options %}
+{{ option }}{% endfor %}
