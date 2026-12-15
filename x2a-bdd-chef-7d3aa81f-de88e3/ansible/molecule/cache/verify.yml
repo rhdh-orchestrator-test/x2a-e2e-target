@@ -1,0 +1,181 @@
+---
+# Unsupported pre-flight checks: Redis service-name-specific status checks, Redis
+# authentication with the vaulted credential, conditional replica-directive absence,
+# Redis log inspection, and journal inspection have no safe stated outcome here.
+- name: Verify cache services and endpoints
+  hosts: all
+  gather_facts: false
+  tasks:
+    - name: Gather service facts for the Memcached service status check
+      ansible.builtin.service_facts:
+
+    - name: Verify the Memcached service is running
+      ansible.builtin.assert:
+        that:
+          - >-
+            (ansible_facts.services | dict2items |
+            selectattr('key', 'match', '^memcached(\\.service)?$') |
+            map(attribute='value.state') | select('equalto', 'running') | list | length) > 0
+        fail_msg: Memcached is not running.
+
+    - name: Verify the Memcached TCP endpoint is listening
+      ansible.builtin.wait_for:
+        host: 127.0.0.1
+        port: 11211
+        state: started
+        timeout: 5
+
+    - name: Verify the Memcached UDP endpoint diagnostic reports port 11211
+      ansible.builtin.command:
+        argv:
+          - ss
+          - -ulnp
+      register: item_memcached_udp_socket
+      changed_when: false
+
+    - name: Assert that the Memcached UDP endpoint is listening
+      ansible.builtin.assert:
+        that:
+          - item_memcached_udp_socket.rc == 0
+          - item_memcached_udp_socket.stdout is search(':11211')
+        fail_msg: The Memcached UDP endpoint is not listening on port 11211.
+
+    - name: Verify the Memcached protocol version response
+      ansible.builtin.command:
+        argv:
+          - nc
+          - -w
+          - '2'
+          - 127.0.0.1
+          - '11211'
+        stdin: "version\r\n"
+      register: item_memcached_version
+      changed_when: false
+
+    - name: Assert that Memcached returns a VERSION response
+      ansible.builtin.assert:
+        that:
+          - item_memcached_version.rc == 0
+          - item_memcached_version.stdout is search('VERSION')
+        fail_msg: Memcached did not return a VERSION response.
+
+    - name: Verify the Memcached statistics response
+      ansible.builtin.command:
+        argv:
+          - nc
+          - -w
+          - '2'
+          - 127.0.0.1
+          - '11211'
+        stdin: "stats\r\n"
+      register: item_memcached_stats
+      changed_when: false
+
+    - name: Assert that Memcached returns statistics ending with END
+      ansible.builtin.assert:
+        that:
+          - item_memcached_stats.rc == 0
+          - item_memcached_stats.stdout is search('STAT')
+          - item_memcached_stats.stdout is search('END')
+        fail_msg: Memcached did not return the expected statistics response.
+
+    - name: Verify the Memcached log directory
+      ansible.builtin.stat:
+        path: /var/log/memcached
+      register: item_memcached_log_directory
+
+    - name: Assert that the Memcached log directory exists
+      ansible.builtin.assert:
+        that:
+          - item_memcached_log_directory.stat.exists
+          - item_memcached_log_directory.stat.isdir
+        fail_msg: The Memcached log directory does not exist.
+
+    - name: Verify the Memcached runtime directory
+      ansible.builtin.stat:
+        path: /var/run/memcached
+      register: item_memcached_runtime_directory
+
+    - name: Assert that the Memcached runtime directory exists
+      ansible.builtin.assert:
+        that:
+          - item_memcached_runtime_directory.stat.exists
+          - item_memcached_runtime_directory.stat.isdir
+        fail_msg: The Memcached runtime directory does not exist.
+
+    - name: Verify that the Redis TCP endpoint is listening
+      ansible.builtin.wait_for:
+        host: 127.0.0.1
+        port: 6379
+        state: started
+        timeout: 5
+
+    - name: Verify that a Redis server process is running
+      ansible.builtin.command:
+        argv:
+          - ps
+          - aux
+      register: item_redis_processes
+      changed_when: false
+
+    - name: Assert that a Redis server process is present
+      ansible.builtin.assert:
+        that:
+          - item_redis_processes.rc == 0
+          - item_redis_processes.stdout is search('[r]edis-server')
+        fail_msg: No Redis server process was found.
+
+    - name: Verify the Redis PID directory
+      ansible.builtin.stat:
+        path: /run/redis
+      register: item_redis_pid_directory
+
+    - name: Assert that the Redis PID directory exists
+      ansible.builtin.assert:
+        that:
+          - item_redis_pid_directory.stat.exists
+          - item_redis_pid_directory.stat.isdir
+        fail_msg: The Redis PID directory does not exist.
+
+    - name: Verify the Redis configuration file
+      ansible.builtin.stat:
+        path: /etc/redis/6379.conf
+      register: item_redis_configuration
+
+    - name: Assert that the Redis configuration file exists
+      ansible.builtin.assert:
+        that:
+          - item_redis_configuration.stat.exists
+          - item_redis_configuration.stat.isreg
+        fail_msg: The Redis configuration file does not exist.
+
+    - name: Verify unauthenticated Redis access is rejected
+      ansible.builtin.command:
+        argv:
+          - redis-cli
+          - -p
+          - '6379'
+          - ping
+      register: item_redis_unauthenticated_ping
+      changed_when: false
+
+    - name: Assert that Redis requires authentication for unauthenticated access
+      ansible.builtin.assert:
+        that:
+          - item_redis_unauthenticated_ping.rc != 0
+          - >-
+            (item_redis_unauthenticated_ping.stdout ~ item_redis_unauthenticated_ping.stderr)
+            is search('NOAUTH|Authentication required', ignorecase=true)
+        fail_msg: Redis did not reject unauthenticated access.
+
+    - name: Verify the Redis log directory
+      ansible.builtin.stat:
+        path: /var/log/redis
+      register: item_redis_log_directory
+
+    - name: Assert that the Redis log directory exists
+      ansible.builtin.assert:
+        that:
+          - item_redis_log_directory.stat.exists
+          - item_redis_log_directory.stat.isdir
+        fail_msg: The Redis log directory does not exist.
