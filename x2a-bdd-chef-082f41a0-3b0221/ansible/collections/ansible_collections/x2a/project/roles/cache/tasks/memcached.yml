@@ -1,0 +1,54 @@
+---
+- name: Install Memcached
+  ansible.builtin.package:
+    name: memcached
+    state: present
+
+- name: Create Memcached service group
+  ansible.builtin.group:
+    name: "{{ memcached_service_group }}"
+    system: true
+    state: present
+
+- name: Create Memcached service user
+  ansible.builtin.user:
+    name: "{{ memcached_service_user }}"
+    group: "{{ memcached_service_group }}"
+    system: true
+    create_home: false
+    home: /nonexistent
+    shell: /bin/false
+    comment: Memcached
+    state: present
+
+- name: Create Memcached directories
+  ansible.builtin.file:
+    path: "{{ item_memcached_dir['path'] }}" # noqa: R114 - paths are role-defined directory defaults
+    owner: "{{ memcached_service_user }}"
+    group: "{{ memcached_service_group }}"
+    mode: "0755"
+    state: directory
+  loop:
+    - path: "{{ memcached_log_directory }}"
+    - path: "{{ memcached_runtime_directory }}"
+  loop_control:
+    loop_var: item_memcached_dir
+
+- name: Configure Memcached service options
+  ansible.builtin.copy:
+    dest: /etc/sysconfig/memcached
+    content: |
+      PORT="{{ memcached_port }}"
+      USER="{{ memcached_service_user }}"
+      MAXCONN="{{ memcached_maxconn }}"
+      CACHESIZE="{{ memcached_memory }}"
+      OPTIONS="-l {{ memcached_listen }} -U {{ memcached_udp_port }} -I {{ memcached_max_object_size }}{% if memcached_threads is not none %} -t {{ memcached_threads }}{% endif %}"
+    mode: "0644"
+    backup: true
+  notify: Restart memcached
+
+- name: Enable and start Memcached
+  ansible.builtin.service:
+    name: memcached
+    enabled: true
+    state: started

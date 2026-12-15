@@ -1,0 +1,178 @@
+---
+# Unsupported pre-flight checks: Redis service status and unit resolution are unspecified; Redis
+# authentication is omitted because the credential must not be placed in this verification playbook.
+# Memcached ownership cannot be asserted because the source does not specify the service account name.
+
+- name: Verify cache services and runtime state
+  hosts: all
+  gather_facts: true
+  tasks:
+    - name: Gather service facts for the Memcached service check
+      ansible.builtin.service_facts:
+
+    - name: Check the Memcached service is enabled and active
+      ansible.builtin.assert:
+        that:
+          - "'memcached.service' in ansible_facts['services']"
+          - ansible_facts['services']['memcached.service']['status'] == 'enabled'
+          - ansible_facts['services']['memcached.service']['state'] == 'running'
+        fail_msg: Memcached must be enabled and active.
+        success_msg: Memcached is enabled and active.
+
+    - name: Query Memcached statistics
+      ansible.builtin.command:
+        argv:
+          - nc
+          - -w
+          - "2"
+          - 127.0.0.1
+          - "11211"
+        stdin: "stats\r\nquit\r\n"
+      register: item_memcached_stats
+      changed_when: false
+
+    - name: Check Memcached returns statistics ending in END
+      ansible.builtin.assert:
+        that:
+          - item_memcached_stats['rc'] == 0
+          - item_memcached_stats['stdout'] is search('(?m)^END\s*$')
+        fail_msg: Memcached did not return statistics ending in END.
+        success_msg: Memcached returned statistics ending in END.
+
+    - name: Check Memcached TCP listener
+      ansible.builtin.command:
+        argv:
+          - ss
+          - -ltnp
+      register: item_memcached_tcp
+      changed_when: false
+
+    - name: Check Memcached UDP listener
+      ansible.builtin.command:
+        argv:
+          - ss
+          - -lunp
+      register: item_memcached_udp
+      changed_when: false
+
+    - name: Check Memcached listens on TCP and UDP on all IPv4 addresses
+      ansible.builtin.assert:
+        that:
+          - item_memcached_tcp['rc'] == 0
+          - item_memcached_tcp['stdout'] is search('0\.0\.0\.0:11211')
+          - item_memcached_udp['rc'] == 0
+          - item_memcached_udp['stdout'] is search('0\.0\.0\.0:11211')
+        fail_msg: Memcached TCP and UDP listeners are not bound to 0.0.0.0:11211.
+        success_msg: Memcached TCP and UDP listeners are bound to 0.0.0.0:11211.
+
+    - name: Check a Memcached process is running
+      ansible.builtin.command:
+        argv:
+          - ps
+          - aux
+      register: item_memcached_process
+      changed_when: false
+
+    - name: Assert a Memcached process exists
+      ansible.builtin.assert:
+        that:
+          - item_memcached_process['rc'] == 0
+          - item_memcached_process['stdout'] is search('\\[m\\]emcached')
+        fail_msg: A running Memcached process was not found.
+        success_msg: A running Memcached process was found.
+
+    - name: Check the Memcached log directory
+      ansible.builtin.stat:
+        path: /var/log/memcached
+      register: item_memcached_log_dir
+
+    - name: Check the Memcached runtime directory
+      ansible.builtin.stat:
+        path: /var/run/memcached
+      register: item_memcached_run_dir
+
+    - name: Check Memcached runtime directories exist with mode 0755
+      ansible.builtin.assert:
+        that:
+          - item_memcached_log_dir['stat']['exists']
+          - item_memcached_log_dir['stat']['isdir']
+          - item_memcached_log_dir['stat']['mode'] == '0755'
+          - item_memcached_run_dir['stat']['exists']
+          - item_memcached_run_dir['stat']['isdir']
+          - item_memcached_run_dir['stat']['mode'] == '0755'
+        fail_msg: Memcached runtime directories must exist with mode 0755.
+        success_msg: Memcached runtime directories exist with mode 0755.
+
+    - name: Check the Redis runtime directory
+      ansible.builtin.stat:
+        path: /run/redis
+      register: item_redis_run_dir
+
+    - name: Check the Redis log directory
+      ansible.builtin.stat:
+        path: /var/log/redis
+      register: item_redis_log_dir
+
+    - name: Check the Redis configuration file
+      ansible.builtin.stat:
+        path: /etc/redis/6379.conf
+      register: item_redis_config
+
+    - name: Check Redis paths and configuration exist
+      ansible.builtin.assert:
+        that:
+          - item_redis_run_dir['stat']['exists']
+          - item_redis_run_dir['stat']['isdir']
+          - item_redis_log_dir['stat']['exists']
+          - item_redis_log_dir['stat']['isdir']
+          - item_redis_log_dir['stat']['mode'] == '0755'
+          - item_redis_config['stat']['exists']
+          - item_redis_config['stat']['isreg']
+        fail_msg: Redis runtime paths and configuration must exist.
+        success_msg: Redis runtime paths and configuration exist.
+
+    - name: Check replication directives were removed from Redis configuration
+      ansible.builtin.command:
+        argv:
+          - grep
+          - -E
+          - ^(replica-serve-stale-data|replica-read-only|repl-ping-replica-period|client-output-buffer-limit|replica-priority)
+          - /etc/redis/6379.conf
+      register: item_redis_replication_directives
+      changed_when: false
+      failed_when: item_redis_replication_directives['rc'] not in [0, 1]
+
+    - name: Assert Redis replication directives are absent
+      ansible.builtin.assert:
+        that:
+          - item_redis_replication_directives['rc'] == 1
+          - item_redis_replication_directives['stdout'] == ''
+        fail_msg: Redis replication directives must be absent.
+        success_msg: Redis replication directives are absent.
+
+    - name: Check cache TCP listeners
+      ansible.builtin.command:
+        argv:
+          - ss
+          - -ltnp
+      register: item_cache_tcp
+      changed_when: false
+
+    - name: Check cache UDP listeners
+      ansible.builtin.command:
+        argv:
+          - ss
+          - -lunp
+      register: item_cache_udp
+      changed_when: false
+
+    - name: Assert the expected Memcached and Redis listener ports
+      ansible.builtin.assert:
+        that:
+          - item_cache_tcp['rc'] == 0
+          - item_cache_tcp['stdout'] is search(':11211')
+          - item_cache_tcp['stdout'] is search(':6379')
+          - item_cache_udp['rc'] == 0
+          - item_cache_udp['stdout'] is search(':11211')
+        fail_msg: Expected cache TCP and UDP listeners were not found.
+        success_msg: Expected cache TCP and UDP listeners were found.

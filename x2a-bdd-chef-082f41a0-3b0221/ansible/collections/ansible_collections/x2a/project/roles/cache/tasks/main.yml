@@ -1,0 +1,37 @@
+---
+- name: Validate credential variables
+  ansible.builtin.include_tasks: validate_credentials.yml
+
+- name: Configure Memcached
+  ansible.builtin.include_tasks: memcached.yml
+
+- name: Configure Redis cache  # noqa: L038 - role is declared in the role requirements
+  ansible.builtin.include_role:
+    name: eloy.redis.redis
+  no_log: "{{ cache_secure_logging }}"
+  vars:
+    redis_requirepass: "{{ redis_password }}"
+
+- name: Create Redis log directory
+  ansible.builtin.file:
+    path: /var/log/redis
+    owner: redis
+    group: redis
+    mode: "0755"
+    state: directory
+    recurse: true
+
+- name: Check for Redis configuration
+  ansible.builtin.stat:
+    path: /etc/redis/6379.conf
+  register: redis_configuration
+
+- name: Remove incompatible Redis replication directives  # noqa: L039 - variable is registered by the preceding task
+  ansible.builtin.lineinfile:
+    path: /etc/redis/6379.conf
+    regexp: ^(replica-serve-stale-data|replica-read-only|repl-ping-replica-period|client-output-buffer-limit|replica-priority)
+    state: absent
+    backup: true
+    create: false
+  when: redis_configuration.stat.exists
+  notify: Restart Redis
