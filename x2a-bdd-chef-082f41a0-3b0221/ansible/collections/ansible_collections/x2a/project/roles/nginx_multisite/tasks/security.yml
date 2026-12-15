@@ -1,0 +1,118 @@
+---
+- name: Install security packages
+  ansible.builtin.package:
+    name:
+      - fail2ban
+      - ufw
+    state: present
+
+- name: Enable and start Fail2ban
+  ansible.builtin.service:
+    name: fail2ban
+    enabled: true
+    state: started
+
+- name: Configure Fail2ban jails
+  ansible.builtin.template:
+    src: fail2ban.jail.local.j2
+    dest: /etc/fail2ban/jail.local
+    mode: "0644"
+    backup: true
+  notify: Restart fail2ban
+
+- name: Set UFW default policy
+  ansible.builtin.shell:
+    cmd: ufw --force default deny
+  when: ansible_facts['os_family'] == 'Debian'
+  changed_when: "'Default: deny' not in nginx_multisite_ufw_default.stdout"
+  register: nginx_multisite_ufw_default
+  args:
+    executable: /bin/sh
+
+- name: Allow required UFW services  # noqa: R101 - command argument comes from a fixed role task loop
+  ansible.builtin.shell:
+    cmd: ufw allow {{ item_ufw_service }}
+  when: ansible_facts['os_family'] == 'Debian'
+  changed_when: true
+  loop:
+    - ssh
+    - http
+    - https
+  loop_control:
+    loop_var: item_ufw_service
+  args:
+    executable: /bin/sh
+
+- name: Enable UFW
+  ansible.builtin.shell:
+    cmd: ufw --force enable
+  when: ansible_facts['os_family'] == 'Debian'
+  changed_when: "'Firewall is active' in nginx_multisite_ufw_enable.stdout"
+  register: nginx_multisite_ufw_enable
+  args:
+    executable: /bin/sh
+
+- name: Apply security sysctl settings
+  ansible.posix.sysctl:
+    name: "{{ item_sysctl['key'] }}"
+    value: "{{ item_sysctl['value'] }}"
+    sysctl_file: /etc/sysctl.d/99-security.conf
+    state: present
+    reload: true
+  loop:
+    - { key: net.ipv4.conf.default.rp_filter, value: "1" }
+    - { key: net.ipv4.conf.all.rp_filter, value: "1" }
+    - { key: net.ipv4.conf.all.accept_redirects, value: "0" }
+    - { key: net.ipv6.conf.all.accept_redirects, value: "0" }
+    - { key: net.ipv4.conf.default.accept_redirects, value: "0" }
+    - { key: net.ipv6.conf.default.accept_redirects, value: "0" }
+    - { key: net.ipv4.conf.all.send_redirects, value: "0" }
+    - { key: net.ipv4.conf.default.send_redirects, value: "0" }
+    - { key: net.ipv4.conf.all.accept_source_route, value: "0" }
+    - { key: net.ipv6.conf.all.accept_source_route, value: "0" }
+    - { key: net.ipv4.conf.default.accept_source_route, value: "0" }
+    - { key: net.ipv6.conf.default.accept_source_route, value: "0" }
+    - { key: net.ipv4.conf.all.log_martians, value: "1" }
+    - { key: net.ipv4.conf.default.log_martians, value: "1" }
+    - { key: net.ipv4.icmp_echo_ignore_all, value: "1" }
+    - { key: net.ipv4.icmp_echo_ignore_broadcasts, value: "1" }
+    - { key: net.ipv6.conf.all.disable_ipv6, value: "1" }
+    - { key: net.ipv6.conf.default.disable_ipv6, value: "1" }
+    - { key: net.ipv6.conf.lo.disable_ipv6, value: "1" }
+    - { key: net.ipv4.tcp_syncookies, value: "1" }
+    - { key: net.ipv4.tcp_max_syn_backlog, value: "2048" }
+    - { key: net.ipv4.tcp_synack_retries, value: "2" }
+    - { key: net.ipv4.tcp_syn_retries, value: "5" }
+  loop_control:
+    loop_var: item_sysctl
+
+- name: Ensure SSH daemon configuration exists before hardening
+  ansible.builtin.stat:
+    path: "{{ nginx_multisite_sshd_config }}"
+  register: nginx_multisite_sshd_config_stat
+
+- name: Disable root SSH login  # noqa: L039 - registered by the preceding stat task
+  ansible.builtin.lineinfile:
+    path: "{{ nginx_multisite_sshd_config }}"  # noqa: R114 - path from role defaults, not user input
+    regexp: ^#?PermitRootLogin
+    line: PermitRootLogin no
+    state: present
+    backup: true
+    create: false
+  when:
+    - nginx_multisite_disable_root_login
+    - nginx_multisite_sshd_config_stat.stat.exists
+  notify: Restart SSH service
+
+- name: Disable SSH password authentication  # noqa: L039 - registered by the preceding stat task
+  ansible.builtin.lineinfile:
+    path: "{{ nginx_multisite_sshd_config }}"  # noqa: R114 - path from role defaults, not user input
+    regexp: ^#?PasswordAuthentication
+    line: PasswordAuthentication no
+    state: present
+    backup: true
+    create: false
+  when:
+    - not nginx_multisite_password_authentication
+    - nginx_multisite_sshd_config_stat.stat.exists
+  notify: Restart SSH service
